@@ -55,6 +55,7 @@ describe('local CLI', () => {
       );
 
       expect(res.exitCode).toBe(1);
+      expect(res.report?.bloat?.addedTestLines).toBe(3);
       expect(res.report?.tests?.slowTestsCount).toBe(1);
       const rules = new Set(res.report?.bloat?.findings.map((f) => f.ruleId));
       expect(rules.has('hardcoded-sleep')).toBe(true);

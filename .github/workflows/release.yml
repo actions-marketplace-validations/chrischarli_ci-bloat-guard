@@ -11,6 +11,7 @@ jobs:
   update-major-tag:
     name: Update Floating Major Version Tag
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

@@ -18,20 +18,13 @@ AI coding agents accelerate pull request volume—but they also frequently intro
 
 ---
 
-## Example PR Comment
+## Live PR Comment Preview
 
-```markdown
-## 🛡️ CI Bloat Guard — ⚠️ Bloat / Slowness Warnings
+Real comment posted by `ci-bloat-guard` on [PR #2](https://github.com/chrischarli/ci-bloat-guard/pull/2):
 
-| Metric | Current PR | Delta / Context |
-| :--- | :--- | :--- |
-| **Total Job Compute** | `3m 15s` | +45s (+30%) vs `main` avg (2m 30s, n=5) |
-| **Wall-Clock Duration** | `2m 05s` | +20s vs `main` avg (1m 45s) |
-| **Billable Minutes** | `5 min` | +1 min vs avg (4 min) |
-| **Est. Compute Cost** | `$0.0400` | +$0.0080 vs avg ($0.0320) |
-| **Test Suite** | `142 tests` (11.40s) | 2 slow (>= 2.00s), 0 failed |
-| **AI Test Bloat Scan** | `2 findings` (2 high) | 3 test file(s) changed, test/src ratio: 3.2x |
-```
+<p align="center">
+  <img src="docs/pr-comment-preview.png" alt="CI Bloat Guard PR Comment Preview" width="760" />
+</p>
 
 ---
 
@@ -59,13 +52,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
       - run: npm ci
       - run: npm test -- --reporter=junit --outputFile=reports/junit.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: junit-report
@@ -76,7 +69,7 @@ jobs:
     needs: [test]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         continue-on-error: true
         with:
           name: junit-report
@@ -113,17 +106,29 @@ permissions:
 jobs:
   guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
+      # Optional: if your primary CI workflow uploads JUnit/Vitest reports as an artifact,
+      # download it here to include the Slowest Tests leaderboard in workflow_run mode.
+      - uses: actions/download-artifact@v5
+        continue-on-error: true
+        with:
+          name: junit-report
+          path: reports
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Analyze CI Cost & PR Test Bloat
         uses: chrischarli/ci-bloat-guard@v0
         with:
           mode: workflow_run
           baseline-runs: '5'
+          test-report-paths: 'reports/*.{xml,json}'
           max-duration-increase-pct: '30'
           max-cost-usd: '1.00'
 ```
 
-> **Note on Fork PRs:** For `pull_request` events from forks, GitHub provides a read-only `GITHUB_TOKEN`. `ci-bloat-guard` will gracefully skip the PR comment and still write the full report to the **GitHub Actions Job Summary**. In `workflow_run` mode, fixture/snapshot sizes are fetched via the GitHub Git Blobs API—no PR checkout required.
+> **Note on Fork PRs & Test Reports:** For `pull_request` events from forks, GitHub provides a read-only `GITHUB_TOKEN`. `ci-bloat-guard` will gracefully skip the PR comment and still write the full report to the **GitHub Actions Job Summary**. In `workflow_run` mode, fixture/snapshot sizes are fetched via the GitHub GraphQL `Blob.byteSize` API without checking out the PR, and slow-test parsing works by downloading the uploaded test-report artifact from `github.event.workflow_run.id` (omit the `download-artifact` step and `test-report-paths` if you only want CI cost + diff bloat scanning).
 
 ---
 
@@ -217,6 +222,18 @@ GitHub Actions bills each started job **rounded up to the nearest whole minute**
 with:
   runner-rates-json: '{"self-hosted": 0.004, "ubuntu-latest-8-cores": 0.032}'
 ```
+
+---
+
+## Known Limitations
+
+`ci-bloat-guard` uses a lightweight, zero-AST scanner to stay fast and language-agnostic across JS/TS, Python, Go, Rust, and Java:
+
+- **Regex literals with quotes** (e.g. `const re = /['"]/; await page.waitForTimeout(1000);`): an unescaped quote inside a JS regex literal can mask the remainder of that line.
+- **Template literal `${...}` interpolations** (e.g. `` `${fetch("https://...")}` ``): calls nested inside template interpolations are currently masked with the surrounding template string.
+- **JSX text apostrophes** (e.g. `render(<p>Don't panic</p>); await page.waitForTimeout(1000);`): an apostrophe in inline JSX prose can mask the remainder of that line.
+- **Heuristic test-file detection**: files are classified by common path/filename patterns (`tests/`, `*.test.*`, `test_*.py`, `*_test.go`, etc.); custom naming conventions may need adaptation.
+- **Estimated compute costs**: runner pricing uses GitHub Actions standard per-minute tiers rounded up per job (public repos receive free standard minutes; customize rates via `runner-rates-json`).
 
 ---
 

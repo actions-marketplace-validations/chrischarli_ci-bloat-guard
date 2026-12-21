@@ -3150,9 +3150,10 @@ function collectUntrackedDiffFiles(cwd) {
     if ((isTest || isSource) && stats.size <= MAX_TEXT_READ_BYTES) {
       const content = (0, import_node_fs3.readFileSync)(absPath, "utf8");
       if (!content.includes("\0")) {
-        const lines = content.split(/\r?\n/);
+        const normalized = content.endsWith("\r\n") ? content.slice(0, -2) : content.endsWith("\n") ? content.slice(0, -1) : content;
+        const lines = normalized.length === 0 ? [] : normalized.split(/\r?\n/);
         additions = lines.length;
-        if (isTest) {
+        if (isTest && lines.length > 0) {
           patch = `@@ -0,0 +1,${lines.length} @@
 ${lines.map((l) => `+${l}`).join("\n")}`;
         }

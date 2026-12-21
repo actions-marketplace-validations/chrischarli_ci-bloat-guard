@@ -83,9 +83,14 @@ export function collectUntrackedDiffFiles(cwd: string): PullRequestDiffFile[] {
     if ((isTest || isSource) && stats.size <= MAX_TEXT_READ_BYTES) {
       const content = readFileSync(absPath, 'utf8');
       if (!content.includes('\u0000')) {
-        const lines = content.split(/\r?\n/);
+        const normalized = content.endsWith('\r\n')
+          ? content.slice(0, -2)
+          : content.endsWith('\n')
+            ? content.slice(0, -1)
+            : content;
+        const lines = normalized.length === 0 ? [] : normalized.split(/\r?\n/);
         additions = lines.length;
-        if (isTest) {
+        if (isTest && lines.length > 0) {
           patch = `@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`;
         }
       }
