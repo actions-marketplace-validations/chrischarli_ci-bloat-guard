@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -7,7 +7,9 @@ import {
   parseJestOrVitestJson,
   parseJunitXml,
   parseTestReports,
+  resolveReportFiles,
   splitReportPaths,
+  staticGlobPrefix,
 } from '../src/testReportParser';
 
 describe('testReportParser', () => {
@@ -118,6 +120,59 @@ describe('testReportParser', () => {
       expect(summary?.slowTestsCount).toBe(2);
       expect(summary?.slowestTests[0].name).toBe('heavy_db_migration');
       expect(summary?.slowestTests[1].name).toBe('renders huge table');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('extracts the static directory prefix of glob patterns', () => {
+    expect(staticGlobPrefix('reports/**/*.xml')).toBe('reports/');
+    expect(staticGlobPrefix('reports/*.{xml,json}')).toBe('reports/');
+    expect(staticGlobPrefix('a/b/c-?.xml')).toBe('a/b/');
+    expect(staticGlobPrefix('./reports/*.xml')).toBe('reports/');
+    expect(staticGlobPrefix('**/*.xml')).toBe('');
+    expect(staticGlobPrefix('*.{xml,json}')).toBe('');
+    expect(staticGlobPrefix('*.xml')).toBe('');
+  });
+
+  it('scopes glob lookup to the static prefix subtree', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-bloat-guard-scoped-'));
+    try {
+      mkdirSync(join(dir, 'reports', 'nested'), { recursive: true });
+      mkdirSync(join(dir, 'other'), { recursive: true });
+      writeFileSync(join(dir, 'reports', 'a.xml'), '<testsuite/>');
+      writeFileSync(join(dir, 'reports', 'nested', 'b.xml'), '<testsuite/>');
+      writeFileSync(join(dir, 'reports', 'c.json'), '{}');
+      writeFileSync(join(dir, 'other', 'd.xml'), '<testsuite/>');
+
+      expect(resolveReportFiles(['reports/**/*.xml'], dir)).toEqual([
+        join(dir, 'reports', 'a.xml'),
+        join(dir, 'reports', 'nested', 'b.xml'),
+      ]);
+      expect(resolveReportFiles(['reports/*.{xml,json}'], dir)).toEqual([
+        join(dir, 'reports', 'a.xml'),
+        join(dir, 'reports', 'c.json'),
+      ]);
+      // A nonexistent prefix directory resolves to nothing, without throwing.
+      expect(resolveReportFiles(['missing/**/*.xml'], dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps leading-wildcard patterns working across the whole tree', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-bloat-guard-wildcard-'));
+    try {
+      mkdirSync(join(dir, 'reports'), { recursive: true });
+      writeFileSync(join(dir, 'top.xml'), '<testsuite/>');
+      writeFileSync(join(dir, 'reports', 'nested.xml'), '<testsuite/>');
+      writeFileSync(join(dir, 'reports', 'nested.json'), '{}');
+
+      expect(resolveReportFiles(['**/*.xml'], dir)).toEqual([
+        join(dir, 'reports', 'nested.xml'),
+        join(dir, 'top.xml'),
+      ]);
+      expect(resolveReportFiles(['*.{xml,json}'], dir)).toEqual([join(dir, 'top.xml')]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

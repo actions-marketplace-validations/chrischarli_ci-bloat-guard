@@ -1,5 +1,10 @@
 # 🛡️ CI Bloat Guard
 
+[![CI](https://github.com/chrischarli/ci-bloat-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/chrischarli/ci-bloat-guard/actions/workflows/ci.yml)
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-CI%20Bloat%20Guard-blue?logo=github)](https://github.com/marketplace/actions/ci-bloat-guard)
+[![Release](https://img.shields.io/github/v/release/chrischarli/ci-bloat-guard)](https://github.com/chrischarli/ci-bloat-guard/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 **Stop AI-generated test bloat, slow test regressions, and silent GitHub Actions bill spikes before they merge.**
 
 AI coding agents accelerate pull request volume—but they also frequently introduce redundant tests, hardcoded `sleep()` calls, oversized snapshot fixtures, and unmocked HTTP calls that quietly bloat CI runtime and inflate monthly GitHub Actions compute bills.
@@ -14,7 +19,7 @@ AI coding agents accelerate pull request volume—but they also frequently intro
    - Oversized snapshot / fixture files (`.snap`, `.json`, `.csv`, `.har`, etc.)
    - Copy-pasted / unparameterized duplicate test blocks
    - Disproportionate test-to-source line bloat ratios (excluding fixture/snapshot files from test line counts)
-4. **Optional Budget Gates** — Fail CI when duration regression %, estimated run cost, or high-severity bloat findings exceed your configured limits.
+4. **Inline PR Annotations & Optional Budget Gates** — Annotates flagged lines directly on the PR **Files Changed** tab via GitHub Actions annotations, and optionally fails CI when duration regression %, estimated run cost, or high-severity bloat findings exceed your configured limits.
 
 ---
 

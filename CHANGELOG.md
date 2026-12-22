@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-22
+
+### Added
+- **Inline PR Files Changed annotations**: Emits GitHub Actions `warning`/`notice` annotations (`file` + `startLine`) for detected test bloat findings directly on PR diffs.
+- **README status badges**: Added CI status, GitHub Marketplace, Release, and License badges.
+
+### Performance
+- **Scoped test-report glob traversal**: `resolveReportFiles` now scopes directory traversal to the static glob prefix (e.g. `reports/` for `reports/**/*.xml`) instead of walking the entire repository tree (thanks to [@sapeya-dev](https://github.com/sapeya-dev) in #17).
+
+### Security & Maintenance
+- **Zero-vulnerability dependency upgrades (#18)**: Upgraded `@actions/core` to v3, `@actions/github` to v9, `fast-xml-parser` to v5, TypeScript to v7, Vitest to v5, and esbuild to v0.28 (`npm audit`: 0 vulnerabilities).
+- **CI workflow updates (#8–#11)**: Updated GitHub Actions workflow actions (`checkout`, `setup-node`, `upload-artifact`, `download-artifact`) to latest major versions and grouped future `github-actions` Dependabot updates.
+- **CLI & docs polish**: Fixed untracked file trailing-newline line count in local CLI and added live PR preview screenshot & Known Limitations docs.
+
 ## [0.2.1] - 2026-12-19
 
 ### Fixed

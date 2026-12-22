@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchPrDiffFiles, readConfigFromInputs, upsertPrComment } from '../src/index';
+import {
+  emitBloatAnnotations,
+  fetchPrDiffFiles,
+  readConfigFromInputs,
+  upsertPrComment,
+} from '../src/index';
 import { STICKY_COMMENT_MARKER } from '../src/reporter';
 
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -126,5 +131,52 @@ describe('index helpers', () => {
       body: `${STICKY_COMMENT_MARKER}\nnew body`,
     });
     expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('emitBloatAnnotations emits inline warnings for file findings and notices for PR-wide findings', () => {
+    const warnSpy = vi.fn();
+    const noticeSpy = vi.fn();
+
+    emitBloatAnnotations(
+      [
+        {
+          ruleId: 'hardcoded-sleep',
+          severity: 'high',
+          file: 'tests/app.test.ts',
+          line: 42,
+          message: 'Hardcoded delay detected.',
+          suggestion: 'Use fake timers.',
+        },
+        {
+          ruleId: 'test-to-source-ratio',
+          severity: 'low',
+          file: '(PR-wide)',
+          message: 'High test-to-source ratio.',
+          suggestion: 'Trim redundant boilerplate.',
+        },
+        {
+          ruleId: 'unmocked-network',
+          severity: 'high',
+          file: 'tests/net.test.ts',
+          line: 10,
+          message: 'External fetch call.',
+          suggestion: 'Mock it.',
+        },
+      ],
+      2,
+      { warning: warnSpy, notice: noticeSpy }
+    );
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith('Hardcoded delay detected. Use fake timers.', {
+      title: 'CI Bloat Guard (hardcoded-sleep)',
+      file: 'tests/app.test.ts',
+      startLine: 42,
+    });
+    expect(noticeSpy).toHaveBeenCalledTimes(1);
+    expect(noticeSpy).toHaveBeenCalledWith(
+      'High test-to-source ratio. Trim redundant boilerplate.',
+      { title: 'CI Bloat Guard (test-to-source-ratio)' }
+    );
   });
 });

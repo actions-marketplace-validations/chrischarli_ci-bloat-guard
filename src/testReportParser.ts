@@ -134,9 +134,23 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(regexStr);
 }
 
-function walkFiles(dir: string, ignoreDirs = new Set(['node_modules', '.git', 'dist'])): string[] {
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist']);
+
+// Returns the static directory prefix of a glob pattern: the leading
+// directory segments before the first glob metacharacter (`*`, `?`, `{`).
+// For example `reports/**/*.xml` -> `reports/`, while leading-wildcard
+// patterns such as `**/*.xml` or `*.{xml,json}` return `''`.
+export function staticGlobPrefix(pattern: string): string {
+  const normalized = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
+  const firstMeta = normalized.search(/[*?{]/);
+  const staticPart = firstMeta === -1 ? normalized : normalized.slice(0, firstMeta);
+  const lastSlash = staticPart.lastIndexOf('/');
+  return lastSlash === -1 ? '' : staticPart.slice(0, lastSlash + 1);
+}
+
+function walkFiles(dir: string, ignoreDirs = IGNORED_DIRS): string[] {
   const results: string[] = [];
-  if (!existsSync(dir)) {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     return results;
   }
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -154,7 +168,7 @@ function walkFiles(dir: string, ignoreDirs = new Set(['node_modules', '.git', 'd
 
 export function resolveReportFiles(patterns: string[], cwd: string = process.cwd()): string[] {
   const resolved = new Set<string>();
-  let allFilesCache: string[] | null = null;
+  const walkCache = new Map<string, string[]>();
 
   for (const rawPattern of patterns) {
     const trimmed = rawPattern.trim();
@@ -172,12 +186,24 @@ export function resolveReportFiles(patterns: string[], cwd: string = process.cwd
         continue;
       }
 
-      if (!allFilesCache) {
-        allFilesCache = walkFiles(cwd);
+      // Scope traversal to the pattern's static directory prefix when it
+      // has one (e.g. `reports/` for `reports/**/*.xml`); only
+      // leading-wildcard patterns fall back to walking the whole cwd.
+      const prefix = staticGlobPrefix(pattern);
+      const prefixSegments = prefix.split('/').filter(Boolean);
+      if (prefixSegments.some((segment) => IGNORED_DIRS.has(segment))) {
+        continue;
+      }
+      const walkRoot = prefix ? resolve(cwd, prefix) : cwd;
+
+      let files = walkCache.get(walkRoot);
+      if (!files) {
+        files = walkFiles(walkRoot);
+        walkCache.set(walkRoot, files);
       }
 
       const regex = globToRegExp(pattern);
-      for (const filePath of allFilesCache) {
+      for (const filePath of files) {
         const rel = relative(cwd, filePath).replace(/\\/g, '/');
         if (regex.test(rel)) {
           resolved.add(filePath);

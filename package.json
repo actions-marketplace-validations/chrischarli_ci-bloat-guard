@@ -1,6 +1,6 @@
 {
   "name": "ci-bloat-guard",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "GitHub Action to guard pull requests against CI cost/duration regressions, slow test additions, and AI-generated test bloat.",
   "main": "dist/index.js",
   "bin": {
@@ -44,14 +44,14 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
-    "@actions/core": "^1.11.1",
-    "@actions/github": "^6.0.0",
-    "fast-xml-parser": "^4.5.1"
+    "@actions/core": "^3.0.1",
+    "@actions/github": "^9.1.1",
+    "fast-xml-parser": "^5.12.1"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "esbuild": "^0.24.2",
-    "typescript": "^5.7.3",
-    "vitest": "^2.1.9"
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

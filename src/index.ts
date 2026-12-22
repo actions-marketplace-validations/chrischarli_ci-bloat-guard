@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import {
+  BloatFinding,
   CiAnalysisResult,
   ExecutionMode,
   GuardConfig,
@@ -221,13 +222,21 @@ export async function fetchBlobSizesBatch(
   return sizes;
 }
 
+type PrDiffFileItem = Awaited<
+  ReturnType<ReturnType<typeof github.getOctokit>['rest']['pulls']['listFiles']>
+>['data'][number];
+
+type IssueCommentItem = Awaited<
+  ReturnType<ReturnType<typeof github.getOctokit>['rest']['issues']['listComments']>
+>['data'][number];
+
 export async function fetchPrDiffFiles(
   octokit: ReturnType<typeof github.getOctokit>,
   owner: string,
   repo: string,
   prNumber: number
 ): Promise<PullRequestDiffFile[]> {
-  const rawFiles = await octokit.paginate(octokit.rest.pulls.listFiles, {
+  const rawFiles: PrDiffFileItem[] = await octokit.paginate(octokit.rest.pulls.listFiles, {
     owner,
     repo,
     pull_number: prNumber,
@@ -235,8 +244,9 @@ export async function fetchPrDiffFiles(
   });
 
   const fixtureShas = rawFiles
-    .filter((f) => f.status !== 'removed' && isFixtureOrSnapshotFile(f.filename) && f.sha)
-    .map((f) => f.sha);
+    .filter((f) => f.status !== 'removed' && isFixtureOrSnapshotFile(f.filename))
+    .map((f) => f.sha)
+    .filter((sha): sha is string => typeof sha === 'string' && sha.length > 0);
 
   const blobSizes = await fetchBlobSizesBatch(octokit, owner, repo, fixtureShas);
 
@@ -260,7 +270,7 @@ export async function upsertPrComment(
   prNumber: number,
   body: string
 ): Promise<void> {
-  const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+  const comments: IssueCommentItem[] = await octokit.paginate(octokit.rest.issues.listComments, {
     owner,
     repo,
     issue_number: prNumber,
@@ -284,6 +294,31 @@ export async function upsertPrComment(
       body,
     });
     core.info(`Created CI Bloat Guard comment #${created.data.id} on PR #${prNumber}.`);
+  }
+}
+
+export function emitBloatAnnotations(
+  findings: BloatFinding[],
+  maxAnnotations = 10,
+  sink: Pick<typeof core, 'warning' | 'notice'> = core
+): void {
+  const limit = Math.max(0, maxAnnotations);
+  for (const finding of findings.slice(0, limit)) {
+    const hasFile = Boolean(finding.file) && !finding.file.startsWith('(');
+    const props: core.AnnotationProperties = {
+      title: `CI Bloat Guard (${finding.ruleId})`,
+      ...(hasFile ? { file: finding.file } : {}),
+      ...(hasFile && finding.line ? { startLine: finding.line } : {}),
+    };
+    const text = finding.suggestion
+      ? `${finding.message} ${finding.suggestion}`
+      : finding.message;
+
+    if (finding.severity === 'low') {
+      sink.notice(text, props);
+    } else {
+      sink.warning(text, props);
+    }
   }
 }
 
@@ -347,6 +382,7 @@ export async function run(): Promise<void> {
           minTestLinesForRatio: config.minTestLinesForRatio,
           cwd: process.cwd(),
         });
+        emitBloatAnnotations(bloatResult.findings);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         core.warning(`Failed to scan PR #${prNumber} diff for test bloat: ${msg}`);
