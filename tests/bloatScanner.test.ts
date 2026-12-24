@@ -103,6 +103,50 @@ describe('bloatScanner', () => {
     expect(result.findings[0].ruleId).toBe('unmocked-network');
   });
 
+  it('unmasks code inside template literal ${...} interpolations including nested braces', () => {
+    const masked = maskStringsAndComments(
+      [
+        {
+          lineNumber: 1,
+          content: 'const x = `prefix ${await fetch("https://api.example.com/v1", { method: "GET" })} tail`;',
+        },
+        {
+          lineNumber: 2,
+          content: 'const y = `outer ${`inner ${page.waitForTimeout(1000)}`} done`;',
+        },
+      ],
+      'tests/template.test.ts'
+    );
+    expect(masked[0]).toContain('await fetch');
+    expect(masked[0]).not.toContain('prefix');
+    expect(masked[0]).not.toContain('tail');
+    expect(masked[1]).toContain('page.waitForTimeout(1000)');
+    expect(masked[1]).not.toContain('outer');
+    expect(masked[1]).not.toContain('done');
+  });
+
+  it('flags sleeps and network calls inside template literal interpolations', () => {
+    const result = scanPullRequestDiff(
+      [
+        {
+          filename: 'tests/interpolation.test.ts',
+          status: 'modified',
+          additions: 2,
+          deletions: 0,
+          patch: `@@ -1,0 +1,2 @@
++const a = \`waited \${await page.waitForTimeout(3000)}\`;
++const b = \`body \${await fetch("https://api.stripe.com/v1/charges")}\`;`,
+        },
+      ],
+      { maxFixtureKb: 100, maxTestToSrcRatio: 5, minTestLinesForRatio: 150 }
+    );
+
+    expect(result.findings.map((f) => [f.ruleId, f.line])).toEqual([
+      ['hardcoded-sleep', 1],
+      ['unmocked-network', 2],
+    ]);
+  });
+
   it('flags hardcoded sleeps and unmocked external HTTP calls in test files while ignoring localhost', () => {
     const files: PullRequestDiffFile[] = [
       {

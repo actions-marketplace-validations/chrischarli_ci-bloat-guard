@@ -1,21 +1,30 @@
-name: Release Floating Tag
+name: Release
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing semver release tag to publish (e.g. v0.2.3)'
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   update-major-tag:
     name: Update Floating Major Version Tag
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -34,7 +43,7 @@ jobs:
 
       - name: Move floating major tag (e.g. v0)
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
             echo "Skipping floating tag update for non-semver tag: $RELEASE_TAG"
@@ -45,3 +54,61 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -fa "$MAJOR_TAG" -m "Update $MAJOR_TAG to $RELEASE_TAG" "${RELEASE_TAG}^{}"
           git push origin "$MAJOR_TAG" --force
+
+  publish-npm:
+    name: Publish Package to npm
+    needs: [update-major-tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies and verify package
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code dist/
+
+      - name: Verify release tag matches package.json version
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          EXPECTED_TAG="v${PKG_VERSION}"
+          if [[ "$RELEASE_TAG" != "$EXPECTED_TAG" ]]; then
+            echo "::error::Release tag ($RELEASE_TAG) does not match package.json version ($EXPECTED_TAG)."
+            exit 1
+          fi
+
+      - name: Publish to npm (NPM_TOKEN or OIDC Trusted Publishing)
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          PKG_NAME=$(node -p "require('./package.json').name")
+          PKG_VERSION=$(node -p "require('./package.json').version")
+
+          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping."
+            exit 0
+          fi
+
+          if [[ -n "$NPM_TOKEN" ]]; then
+            echo "Publishing ${PKG_NAME}@${PKG_VERSION} using NPM_TOKEN secret with provenance..."
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > ~/.npmrc
+            npm publish --access public --provenance
+          else
+            echo "Publishing ${PKG_NAME}@${PKG_VERSION} via npm OIDC Trusted Publishing..."
+            npm publish --access public --provenance
+          fi

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-24
+
+### Fixed
+- **Template literal `${...}` interpolation scanning**: Unmasks executable code inside JavaScript/TypeScript template interpolations (including nested braces and nested template literals) so `hardcoded-sleep` and `unmocked-network` detect calls inside `${...}` while keeping surrounding template text ignored (thanks to [@k9ddo](https://github.com/k9ddo) in #16, closes #3).
+
+### Added
+- **Automated npm release pipeline**: Added `publish-npm` job with `--provenance` to `.github/workflows/release.yml` (supporting both `NPM_TOKEN` bootstrap and npm OIDC Trusted Publishing) and npm badges/CLI instructions in `README.md`.
+
 ## [0.2.2] - 2026-12-22
 
 ### Added

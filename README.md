@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/chrischarli/ci-bloat-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/chrischarli/ci-bloat-guard/actions/workflows/ci.yml)
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-CI%20Bloat%20Guard-blue?logo=github)](https://github.com/marketplace/actions/ci-bloat-guard)
+[![npm version](https://img.shields.io/npm/v/ci-bloat-guard)](https://www.npmjs.com/package/ci-bloat-guard)
+[![npm downloads](https://img.shields.io/npm/dm/ci-bloat-guard)](https://www.npmjs.com/package/ci-bloat-guard)
 [![Release](https://img.shields.io/github/v/release/chrischarli/ci-bloat-guard)](https://github.com/chrischarli/ci-bloat-guard/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -139,28 +141,20 @@ jobs:
 
 ## Local CLI Usage
 
-You can scan your local branch diff (including newly created **untracked** test and fixture files) and test reports before pushing.
-
-Run directly from GitHub via `npx` (no npm registry publish required yet):
+You can scan your local branch diff (including newly created **untracked** test and fixture files) and test reports before pushing:
 
 ```bash
 # Scan tracked diff + untracked files against origin/main
-npx github:chrischarli/ci-bloat-guard --base origin/main
+npx ci-bloat-guard --base origin/main
 
 # Also parse local JUnit XML or Vitest/Jest JSON reports (supports brace globs)
-npx github:chrischarli/ci-bloat-guard --base origin/main --reports "reports/*.{xml,json}" --slow-ms 1500
+npx ci-bloat-guard --base origin/main --reports "reports/*.{xml,json}" --slow-ms 1500
 
 # Fail locally (exit code 1) if any high-severity test bloat findings exist
-npx github:chrischarli/ci-bloat-guard --base origin/main --max-bloat-findings 0
+npx ci-bloat-guard --base origin/main --max-bloat-findings 0
 ```
 
-Or run from a local clone:
-
-```bash
-git clone https://github.com/chrischarli/ci-bloat-guard.git
-cd ci-bloat-guard && npm ci && npm run build
-node dist/cli.js --base origin/main
-```
+You can also install it globally (`npm i -g ci-bloat-guard`) or run directly from GitHub (`npx github:chrischarli/ci-bloat-guard --base origin/main`).
 
 ---
 
@@ -235,7 +229,6 @@ with:
 `ci-bloat-guard` uses a lightweight, zero-AST scanner to stay fast and language-agnostic across JS/TS, Python, Go, Rust, and Java:
 
 - **Regex literals with quotes** (e.g. `const re = /['"]/; await page.waitForTimeout(1000);`): an unescaped quote inside a JS regex literal can mask the remainder of that line.
-- **Template literal `${...}` interpolations** (e.g. `` `${fetch("https://...")}` ``): calls nested inside template interpolations are currently masked with the surrounding template string.
 - **JSX text apostrophes** (e.g. `render(<p>Don't panic</p>); await page.waitForTimeout(1000);`): an apostrophe in inline JSX prose can mask the remainder of that line.
 - **Heuristic test-file detection**: files are classified by common path/filename patterns (`tests/`, `*.test.*`, `test_*.py`, `*_test.go`, etc.); custom naming conventions may need adaptation.
 - **Estimated compute costs**: runner pricing uses GitHub Actions standard per-minute tiers rounded up per job (public repos receive free standard minutes; customize rates via `runner-rates-json`).

@@ -1,6 +1,6 @@
 {
   "name": "ci-bloat-guard",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "GitHub Action to guard pull requests against CI cost/duration regressions, slow test additions, and AI-generated test bloat.",
   "main": "dist/index.js",
   "bin": {
