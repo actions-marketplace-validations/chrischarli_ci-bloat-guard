@@ -5,13 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.3] - 2026-12-24
+## [0.2.3] - 2026-12-25
+
+### Added
+- **Native Go & Playwright JSON test report parsers**: Added built-in parsing for `go test -json` (`.jsonl`) events and Playwright JSON reports (including nested suites, retry duration summation, and expected/flaky/unexpected outcomes) alongside JUnit XML and Jest/Vitest JSON (thanks to [@Anshieee](https://github.com/Anshieee) in #20, closes #6).
+- **Multi-channel npm distribution in Release workflow**: Automatically packs and attaches a slim `ci-bloat-guard-<version>.tgz` npm tarball to each GitHub Release, publishes `@chrischarli/ci-bloat-guard` to GitHub Packages npm registry, and optionally publishes to npmjs.org when `NPM_TOKEN` or `ENABLE_NPMJS_PUBLISH` is configured.
 
 ### Fixed
 - **Template literal `${...}` interpolation scanning**: Unmasks executable code inside JavaScript/TypeScript template interpolations (including nested braces and nested template literals) so `hardcoded-sleep` and `unmocked-network` detect calls inside `${...}` while keeping surrounding template text ignored (thanks to [@k9ddo](https://github.com/k9ddo) in #16, closes #3).
-
-### Added
-- **Automated npm release pipeline**: Added `publish-npm` job with `--provenance` to `.github/workflows/release.yml` (supporting both `NPM_TOKEN` bootstrap and npm OIDC Trusted Publishing) and npm badges/CLI instructions in `README.md`.
+- **JavaScript/TypeScript regex literal masking**: Properly masks JS/TS regex literals containing quotes and character classes (while preserving division operators and TS non-null assertions like `a! / b`) so subsequent `sleep()` / `waitForTimeout()` calls on the same line are no longer hidden (thanks to [@Anshieee](https://github.com/Anshieee) in #21, closes #7).
 
 ## [0.2.2] - 2026-12-22
 
