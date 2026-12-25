@@ -263,3 +263,34 @@ index 0000000..1234567
     expect(scan.findings[0].ruleId).toBe('hardcoded-sleep');
   });
 });
+
+describe('JavaScript regex literals', () => {
+  it('keeps real sleeps after regexes and ignores code-like regex contents', () => {
+    const result = scanPullRequestDiff(
+      [{
+        filename: 'tests/regex.test.ts',
+        status: 'modified',
+        additions: 3,
+        deletions: 0,
+        patch: String.raw`@@ -0,0 +1,3 @@
++const re = /['"]/; await page.waitForTimeout(1000);
++const path = /* quoted path */ /a\/[/'"]/gi; await page.waitForTimeout(2000);
++function pattern() { return /page.waitForTimeout(3000)/; }`,
+      }],
+      { maxFixtureKb: 100, maxTestToSrcRatio: 5, minTestLinesForRatio: 150 }
+    );
+    expect(result.findings.map((f) => [f.ruleId, f.line])).toEqual([
+      ['hardcoded-sleep', 1],
+      ['hardcoded-sleep', 2],
+    ]);
+  });
+
+  it('keeps division operators and masks strings on the same line', () => {
+    const code = 'const ratio = a / b / c; const x = a! / b / c; const text = "page.waitForTimeout(1000)";';
+    const [masked] = maskStringsAndComments([{ lineNumber: 1, content: code }], 'test.ts');
+    expect(masked).toContain('a / b / c');
+    expect(masked).toContain('a! / b / c');
+    expect(masked).not.toContain('waitForTimeout');
+    expect(masked).toHaveLength(code.length);
+  });
+});

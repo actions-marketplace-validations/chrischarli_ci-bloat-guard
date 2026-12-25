@@ -14,7 +14,7 @@ AI coding agents accelerate pull request volume—but they also frequently intro
 **`ci-bloat-guard`** is a zero-config GitHub Action (`node24`) and local CLI that inspects every pull request across three dimensions and posts a single sticky summary comment:
 
 1. **CI Cost & Duration Baseline Comparison** — Compares PR **total job compute**, **end-to-end wall-clock duration**, GitHub's per-job rounded-up billable minutes, and estimated compute cost against the rolling average of recent successful runs on your base branch (`main`).
-2. **Slow Test Leaderboard** — Parses **JUnit XML** (pytest, Go `gotestsum`, Rust `nextest`, Maven, Gradle, Vitest/Jest JUnit) and **Jest / Vitest JSON** reports (with brace globs like `reports/*.{xml,json}`) to pinpoint the slowest tests and surface test failures immediately.
+2. **Slow Test Leaderboard** — Parses **JUnit XML** (pytest, Go `gotestsum`, Rust `nextest`, Maven, Gradle, Vitest/Jest JUnit), **Jest / Vitest JSON**, **Go test JSON** and **Playwright JSON** reports (with brace globs like `reports/*.{xml,json,jsonl}`) to pinpoint the slowest tests and surface test failures immediately.
 3. **AI Test Bloat Static Scanner** — Scans only newly added PR diff lines (plus exact Git blob sizes for fixtures/snapshots in `workflow_run` mode) to catch:
    - Hardcoded delays (`time.sleep`, `asyncio.sleep`, `Thread.sleep`, `page.waitForTimeout`, `cy.wait(<ms>)`, `setTimeout >= 500ms`)
    - Unmocked external HTTP calls in tests (`fetch`, `axios`, `requests`, `httpx`, `http.Get`)
@@ -24,6 +24,10 @@ AI coding agents accelerate pull request volume—but they also frequently intro
 4. **Inline PR Annotations & Optional Budget Gates** — Annotates flagged lines directly on the PR **Files Changed** tab via GitHub Actions annotations, and optionally fails CI when duration regression %, estimated run cost, or high-severity bloat findings exceed your configured limits.
 
 ---
+
+## Go and Playwright reports
+
+Save Go events with `go test -json ./... > reports/go.jsonl` or a Playwright report with `npx playwright test --reporter=json > reports/playwright.json`. Include these files in the report paths. Go package summaries are excluded. Playwright retries count as one test with the reported outcome (or the last attempt’s status if the outcome is absent) and the combined duration of all attempts.
 
 ## Live PR Comment Preview
 
@@ -85,7 +89,7 @@ jobs:
       - name: Run CI Bloat Guard
         uses: chrischarli/ci-bloat-guard@v0
         with:
-          test-report-paths: 'reports/*.{xml,json}'
+          test-report-paths: 'reports/*.{xml,json,jsonl}'
           slow-test-threshold-ms: '2000'
           max-bloat-findings: '0'
           fail-on-budget-exceeded: 'false'
@@ -130,7 +134,7 @@ jobs:
         with:
           mode: workflow_run
           baseline-runs: '5'
-          test-report-paths: 'reports/*.{xml,json}'
+          test-report-paths: 'reports/*.{xml,json,jsonl}'
           max-duration-increase-pct: '30'
           max-cost-usd: '1.00'
 ```
@@ -147,8 +151,8 @@ You can scan your local branch diff (including newly created **untracked** test 
 # Scan tracked diff + untracked files against origin/main
 npx ci-bloat-guard --base origin/main
 
-# Also parse local JUnit XML or Vitest/Jest JSON reports (supports brace globs)
-npx ci-bloat-guard --base origin/main --reports "reports/*.{xml,json}" --slow-ms 1500
+# Also parse local JUnit XML, Vitest/Jest, Go or Playwright JSON reports
+npx ci-bloat-guard --base origin/main --reports "reports/*.{xml,json,jsonl}" --slow-ms 1500
 
 # Fail locally (exit code 1) if any high-severity test bloat findings exist
 npx ci-bloat-guard --base origin/main --max-bloat-findings 0
@@ -167,7 +171,7 @@ You can also install it globally (`npm i -g ci-bloat-guard`) or run directly fro
 | `workflow-name` | `''` | Optional display override for the analyzed workflow name. |
 | `base-branch` | PR base branch | Branch used to calculate rolling baseline CI metrics. |
 | `baseline-runs` | `5` | Number of recent successful base-branch runs to average (`0` disables baseline lookup). |
-| `test-report-paths` | `''` | Comma or newline-separated paths/globs (including `{xml,json}` braces) to JUnit XML or Jest/Vitest JSON reports. |
+| `test-report-paths` | `''` | Comma or newline-separated paths/globs (including `{xml,json,jsonl}` braces) to JUnit XML, Jest/Vitest JSON, Go test JSONL or Playwright JSON reports. |
 | `slow-test-threshold-ms` | `2000` | Threshold in milliseconds to flag individual slow tests. |
 | `top-slow-tests` | `10` | Maximum number of slowest tests listed in the report. |
 | `enable-bloat-scan` | `true` | Enable static AI test bloat scanning on PR diff lines. |

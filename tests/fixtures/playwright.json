@@ -1,0 +1,17 @@
+{
+  "suites": [{
+    "title": "checkout.spec.ts",
+    "file": "checkout.spec.ts",
+    "specs": [],
+    "suites": [{
+      "title": "checkout",
+      "specs": [
+        {"title": "submit", "tests": [{"results": [{"status": "failed", "duration": 200}, {"status": "passed", "duration": 300}]}]},
+        {"title": "refund", "tests": [{"results": [{"status": "timedOut", "duration": 1000}]}]},
+        {"title": "known bug", "tests": [{"status": "expected", "results": [{"status": "failed", "duration": 100}]}]},
+        {"title": "unexpected pass", "tests": [{"status": "unexpected", "results": [{"status": "passed", "duration": 50}]}]},
+        {"title": "cancel", "tests": [{"status": "skipped", "results": []}]}
+      ]
+    }]
+  }]
+}

@@ -279,19 +279,21 @@ export function parseJunitXml(xmlContent: string): TestCaseMetric[] {
 }
 
 export function parseJestOrVitestJson(jsonContent: string): TestCaseMetric[] {
-  const parsed = JSON.parse(jsonContent) as {
-    testResults?: Array<{
-      name?: string;
-      assertionResults?: Array<{
-        title?: string;
-        fullName?: string;
-        ancestorTitles?: string[];
-        duration?: number | null;
-        status?: string;
-      }>;
-    }>;
-  };
+  return jestCases(JSON.parse(jsonContent));
+}
 
+function jestCases(parsed: {
+  testResults?: Array<{
+    name?: string;
+    assertionResults?: Array<{
+      title?: string;
+      fullName?: string;
+      ancestorTitles?: string[];
+      duration?: number | null;
+      status?: string;
+    }>;
+  }>;
+}): TestCaseMetric[] {
   const cases: TestCaseMetric[] = [];
   for (const fileResult of parsed.testResults ?? []) {
     const fileName = fileResult.name ?? 'unknown-file';
@@ -329,6 +331,78 @@ export function parseJestOrVitestJson(jsonContent: string): TestCaseMetric[] {
   return cases;
 }
 
+interface PlaywrightSuite {
+  title?: string;
+  file?: string;
+  suites?: PlaywrightSuite[];
+  specs?: Array<{
+    title: string;
+    file?: string;
+    tests: Array<{
+      status?: 'expected' | 'unexpected' | 'flaky' | 'skipped';
+      results: Array<{ status: string; duration: number }>;
+    }>;
+  }>;
+}
+
+function playwrightCases(suites: PlaywrightSuite[]): TestCaseMetric[] {
+  const cases: TestCaseMetric[] = [];
+  function visit(node: PlaywrightSuite, parents: string[], parentFile?: string): void {
+    const titles = node.title ? [...parents, node.title] : parents;
+    const file = node.file ?? parentFile;
+    for (const spec of node.specs ?? []) {
+      for (const test of spec.tests) {
+        const last = test.results.at(-1);
+        if (!last && test.status !== 'skipped') continue;
+        // Retries consume runner time even when the final attempt succeeds.
+        const durationMs = test.results.reduce((sum, result) =>
+          sum + (Number.isFinite(result.duration) && result.duration > 0 ? result.duration : 0), 0);
+        // Playwright treats an expected failure as a successful outcome.
+        const outcome = test.status ?? last?.status;
+        const passed = outcome === 'expected' || outcome === 'flaky' || outcome === 'passed';
+        cases.push({
+          name: spec.title,
+          suite: titles.join(' > ') || spec.file || file || 'unknown-suite',
+          file: spec.file ?? file,
+          durationMs: Math.round(durationMs),
+          status: passed ? 'passed' : outcome === 'skipped' ? 'skipped' : 'failed',
+        });
+      }
+    }
+    for (const child of node.suites ?? []) visit(child, titles, file);
+  }
+  for (const suite of suites) visit(suite, []);
+  return cases;
+}
+
+function parseJsonReport(content: string): TestCaseMetric[] {
+  // Go writes one event per line. Check the first complete event so that
+  // pretty-printed Playwright and Jest documents stay on the normal JSON path.
+  const trimmed = content.trim();
+  const newline = trimmed.indexOf('\n');
+  const first = newline < 0 ? trimmed : trimmed.slice(0, newline).trimEnd();
+  if (first.endsWith('}') && typeof JSON.parse(first)?.Action === 'string') {
+    const cases: TestCaseMetric[] = [];
+    for (const line of trimmed.split('\n')) {
+      if (!line.trim()) continue;
+      const { Action, Package, Test, Elapsed } = JSON.parse(line);
+      if (typeof Test !== 'string' || !Test || typeof Package !== 'string' ||
+          !['pass', 'fail', 'skip'].includes(Action)) continue;
+      cases.push({
+        name: Test,
+        suite: Package,
+        durationMs: Number.isFinite(Elapsed) && Elapsed > 0 ? Math.round(Elapsed * 1000) : 0,
+        status: Action === 'pass' ? 'passed' : Action === 'skip' ? 'skipped' : 'failed',
+      });
+    }
+    return cases;
+  }
+
+  const report = JSON.parse(content);
+  if (!report.testResults && Array.isArray(report.suites)) return playwrightCases(report.suites);
+  return jestCases(report);
+}
+
 export function parseTestReports(options: {
   patterns: string[];
   slowTestThresholdMs: number;
@@ -352,7 +426,7 @@ export function parseTestReports(options: {
     if (ext === '.xml' || content.trimStart().startsWith('<')) {
       parsed = parseJunitXml(content);
     } else if (ext === '.json' || content.trimStart().startsWith('{')) {
-      parsed = parseJestOrVitestJson(content);
+      parsed = parseJsonReport(content);
     }
 
     if (parsed.length > 0) {

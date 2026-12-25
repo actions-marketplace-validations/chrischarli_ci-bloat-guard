@@ -148,6 +148,29 @@ export function extractAddedLinesFromPatch(patch: string): AddedDiffLine[] {
   return added;
 }
 
+// Only treat a slash as a regex where an expression can start. A diff
+// can begin mid-expression, so leave ambiguous or incomplete literals alone.
+function regexEnd(line: string, start: number, prev: number): number {
+  if (prev > 0 && line[prev] === '!' && /[\w$)\]]/.test(line[prev - 1])) return -1;
+  if (prev >= 0 && !'=([{,:;!?&|>'.includes(line[prev])) {
+    let first = prev;
+    while (first >= 0 && /[\w$]/.test(line[first])) first -= 1;
+    if (!['return', 'throw', 'case', 'yield'].includes(line.slice(first + 1, prev + 1))) {
+      return -1;
+    }
+  }
+
+  let inClass = false;
+  for (let i = start + 1; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '\\') i += 1;
+    else if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) return i + 1;
+  }
+  return -1;
+}
+
 /**
  * Produces a same-length "code-only" string for each added line where all characters
  * inside string literals ('...', "...", `...`, """...""", '''...''') and comments
@@ -159,6 +182,7 @@ export function maskStringsAndComments(
   filename: string
 ): string[] {
   const ext = extname(filename).toLowerCase();
+  const usesRegexLiterals = /^\.[cm]?[jt]sx?$/.test(ext);
   const usesHashComment = HASH_COMMENT_EXTENSIONS.has(ext);
 
   let inBlockComment = false;
@@ -181,6 +205,7 @@ export function maskStringsAndComments(
 
     const line = entry.content;
     const out: string[] = new Array<string>(line.length).fill(' ');
+    let lastToken = -1;
     let inSingleQuote = false;
     let inDoubleQuote = false;
 
@@ -264,6 +289,15 @@ export function maskStringsAndComments(
         i += 2;
         continue;
       }
+      if (usesRegexLiterals && ch === '/') {
+        const end = regexEnd(line, i, lastToken);
+        if (end !== -1) {
+          lastToken = end - 1;
+          i = end;
+          continue;
+        }
+      }
+      if (!/\s/.test(ch)) lastToken = i;
       if (usesHashComment && (next3 === '"""' || next3 === "'''")) {
         tripleQuote = next3;
         i += 3;
