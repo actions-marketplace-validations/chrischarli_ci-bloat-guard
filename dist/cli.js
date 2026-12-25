@@ -145,8 +145,28 @@ function extractAddedLinesFromPatch(patch) {
   }
   return added;
 }
+function regexEnd(line, start, prev) {
+  if (prev > 0 && line[prev] === "!" && /[\w$)\]]/.test(line[prev - 1])) return -1;
+  if (prev >= 0 && !"=([{,:;!?&|>".includes(line[prev])) {
+    let first = prev;
+    while (first >= 0 && /[\w$]/.test(line[first])) first -= 1;
+    if (!["return", "throw", "case", "yield"].includes(line.slice(first + 1, prev + 1))) {
+      return -1;
+    }
+  }
+  let inClass = false;
+  for (let i = start + 1; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\") i += 1;
+    else if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (ch === "/" && !inClass) return i + 1;
+  }
+  return -1;
+}
 function maskStringsAndComments(addedLines, filename) {
   const ext = (0, import_node_path.extname)(filename).toLowerCase();
+  const usesRegexLiterals = /^\.[cm]?[jt]sx?$/.test(ext);
   const usesHashComment = HASH_COMMENT_EXTENSIONS.has(ext);
   let inBlockComment = false;
   let inBacktick = false;
@@ -164,6 +184,7 @@ function maskStringsAndComments(addedLines, filename) {
     prevLineNumber = entry.lineNumber;
     const line = entry.content;
     const out = new Array(line.length).fill(" ");
+    let lastToken = -1;
     let inSingleQuote = false;
     let inDoubleQuote = false;
     let i = 0;
@@ -239,6 +260,15 @@ function maskStringsAndComments(addedLines, filename) {
         i += 2;
         continue;
       }
+      if (usesRegexLiterals && ch === "/") {
+        const end = regexEnd(line, i, lastToken);
+        if (end !== -1) {
+          lastToken = end - 1;
+          i = end;
+          continue;
+        }
+      }
+      if (!/\s/.test(ch)) lastToken = i;
       if (usesHashComment && (next3 === '"""' || next3 === "'''")) {
         tripleQuote = next3;
         i += 3;
