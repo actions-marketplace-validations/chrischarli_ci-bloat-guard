@@ -178,3 +178,42 @@ describe('testReportParser', () => {
     }
   });
 });
+
+describe('native JSON reporters', () => {
+  function parse(pattern: string) {
+    return parseTestReports({
+      patterns: [pattern],
+      cwd: join(process.cwd(), 'tests', 'fixtures'),
+      slowTestThresholdMs: 500,
+      topSlowTests: 10,
+    });
+  }
+
+  it('keeps a compact Jest report with a test named Action on the Jest path', () => {
+    expect(parse('compact-jest.json')?.slowestTests[0]).toMatchObject({ name: 'Action', durationMs: 12 });
+  });
+
+  it('counts only terminal Go test events, converting elapsed seconds to milliseconds', () => {
+    expect(parse('go.jsonl')).toMatchObject({
+      totalTests: 3, totalDurationMs: 1623, failedTests: 1, skippedTests: 1,
+      slowestTests: [
+        { suite: 'example/server', name: 'TestLookup', durationMs: 1500, status: 'failed' },
+        { suite: 'example/server', name: 'TestPing', durationMs: 123, status: 'passed' },
+        { suite: 'example/server', name: 'TestSlow', durationMs: 0, status: 'skipped' },
+      ],
+    });
+  });
+
+  it('honors Playwright outcomes and includes time spent on retries', () => {
+    expect(parse('playwright.json')).toMatchObject({
+      totalTests: 5, totalDurationMs: 1650, failedTests: 2, skippedTests: 1,
+      slowestTests: [
+        { suite: 'checkout.spec.ts > checkout', file: 'checkout.spec.ts', name: 'refund', durationMs: 1000, status: 'failed' },
+        { name: 'submit', durationMs: 500, status: 'passed' },
+        { name: 'known bug', durationMs: 100, status: 'passed' },
+        { name: 'unexpected pass', durationMs: 50, status: 'failed' },
+        { name: 'cancel', durationMs: 0, status: 'skipped' },
+      ],
+    });
+  });
+});

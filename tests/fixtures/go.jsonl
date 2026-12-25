@@ -1,0 +1,7 @@
+{"Action":"start","Package":"example/server"}
+{"Action":"run","Package":"example/server","Test":"TestPing"}
+{"Action":"output","Package":"example/server","Test":"TestPing","Output":"ok\n"}
+{"Action":"pass","Package":"example/server","Test":"TestPing","Elapsed":0.123}
+{"Action":"skip","Package":"example/server","Test":"TestSlow"}
+{"Action":"fail","Package":"example/server","Test":"TestLookup","Elapsed":1.5}
+{"Action":"fail","Package":"example/server","Elapsed":1.623}

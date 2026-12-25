@@ -31218,8 +31218,7 @@ function parseJunitXml(xmlContent) {
   }
   return cases;
 }
-function parseJestOrVitestJson(jsonContent) {
-  const parsed = JSON.parse(jsonContent);
+function jestCases(parsed) {
   const cases = [];
   for (const fileResult of parsed.testResults ?? []) {
     const fileName = fileResult.name ?? "unknown-file";
@@ -31246,6 +31245,55 @@ function parseJestOrVitestJson(jsonContent) {
   }
   return cases;
 }
+function playwrightCases(suites) {
+  const cases = [];
+  function visit(node, parents, parentFile) {
+    const titles = node.title ? [...parents, node.title] : parents;
+    const file = node.file ?? parentFile;
+    for (const spec of node.specs ?? []) {
+      for (const test of spec.tests) {
+        const last = test.results.at(-1);
+        if (!last && test.status !== "skipped") continue;
+        const durationMs = test.results.reduce((sum, result) => sum + (Number.isFinite(result.duration) && result.duration > 0 ? result.duration : 0), 0);
+        const outcome = test.status ?? last?.status;
+        const passed = outcome === "expected" || outcome === "flaky" || outcome === "passed";
+        cases.push({
+          name: spec.title,
+          suite: titles.join(" > ") || spec.file || file || "unknown-suite",
+          file: spec.file ?? file,
+          durationMs: Math.round(durationMs),
+          status: passed ? "passed" : outcome === "skipped" ? "skipped" : "failed"
+        });
+      }
+    }
+    for (const child2 of node.suites ?? []) visit(child2, titles, file);
+  }
+  for (const suite of suites) visit(suite, []);
+  return cases;
+}
+function parseJsonReport(content) {
+  const trimmed = content.trim();
+  const newline = trimmed.indexOf("\n");
+  const first = newline < 0 ? trimmed : trimmed.slice(0, newline).trimEnd();
+  if (first.endsWith("}") && typeof JSON.parse(first)?.Action === "string") {
+    const cases = [];
+    for (const line of trimmed.split("\n")) {
+      if (!line.trim()) continue;
+      const { Action, Package, Test, Elapsed } = JSON.parse(line);
+      if (typeof Test !== "string" || !Test || typeof Package !== "string" || !["pass", "fail", "skip"].includes(Action)) continue;
+      cases.push({
+        name: Test,
+        suite: Package,
+        durationMs: Number.isFinite(Elapsed) && Elapsed > 0 ? Math.round(Elapsed * 1e3) : 0,
+        status: Action === "pass" ? "passed" : Action === "skip" ? "skipped" : "failed"
+      });
+    }
+    return cases;
+  }
+  const report = JSON.parse(content);
+  if (!report.testResults && Array.isArray(report.suites)) return playwrightCases(report.suites);
+  return jestCases(report);
+}
 function parseTestReports(options) {
   const files = resolveReportFiles(options.patterns, options.cwd);
   if (files.length === 0) {
@@ -31261,7 +31309,7 @@ function parseTestReports(options) {
     if (ext === ".xml" || content.trimStart().startsWith("<")) {
       parsed = parseJunitXml(content);
     } else if (ext === ".json" || content.trimStart().startsWith("{")) {
-      parsed = parseJestOrVitestJson(content);
+      parsed = parseJsonReport(content);
     }
     if (parsed.length > 0) {
       allCases.push(...parsed);
