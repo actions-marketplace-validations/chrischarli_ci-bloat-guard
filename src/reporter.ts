@@ -30,6 +30,13 @@ export function formatUsd(value: number, signed = false): string {
   return `${sign}$${Math.abs(value).toFixed(4)}`;
 }
 
+export function formatMonthlyUsd(value: number, signed = false): string {
+  const abs = Math.abs(value);
+  const sign = signed && value > 0 ? '+' : value < 0 ? '-' : '';
+  const decimals = abs === 0 || abs >= 0.01 ? 2 : 4;
+  return `${sign}$${abs.toFixed(decimals)}`;
+}
+
 function escapeCell(input: string): string {
   return input.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
 }
@@ -124,6 +131,26 @@ export function renderMarkdownReport(report: GuardReport): string {
     kpiRows.push(
       `| **Est. Compute Cost** | \`${formatUsd(run.totalEstimatedCostUsd)}\` | ${costDeltaText} |`
     );
+
+    const proj = report.ci.monthlyProjection;
+    if (proj) {
+      const cadenceNote =
+        proj.source === 'configured'
+          ? `~${proj.estimatedMonthlyRuns} runs/mo (configured)`
+          : proj.shortHistory
+            ? `~${proj.estimatedMonthlyRuns} runs/mo (${proj.sampleRuns ?? 0} runs over ${proj.observedDays ?? 0}d, <7d floor)`
+            : `~${proj.estimatedMonthlyRuns} runs/mo (${proj.sampleRuns ?? 0} runs over ${proj.observedDays ?? 30}d)`;
+
+      if (proj.monthlyCostDeltaUsd !== null) {
+        kpiRows.push(
+          `| **Projected Monthly Cost** | \`${formatMonthlyUsd(proj.monthlyCostDeltaUsd, true)} / mo\` | Est. total \`${formatMonthlyUsd(proj.monthlyCostUsd)} / mo\` at ${cadenceNote} |`
+        );
+      } else {
+        kpiRows.push(
+          `| **Projected Monthly Cost** | \`${formatMonthlyUsd(proj.monthlyCostUsd)} / mo\` | Est. at ${cadenceNote} (no baseline delta yet) |`
+        );
+      }
+    }
   }
 
   if (report.tests) {

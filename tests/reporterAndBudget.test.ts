@@ -41,6 +41,12 @@ describe('budget and reporter', () => {
         billedMinutesDelta: 3,
         costDeltaUsd: 0.24,
       },
+      monthlyProjection: {
+        source: 'configured' as const,
+        estimatedMonthlyRuns: 500,
+        monthlyCostUsd: 200,
+        monthlyCostDeltaUsd: 120,
+      },
       notes: [],
     };
 
@@ -100,6 +106,9 @@ describe('budget and reporter', () => {
     expect(md).toContain('Budget Gate Exceeded');
     expect(md).toContain('Total Job Compute');
     expect(md).toContain('Wall-Clock Duration');
+    expect(md).toContain('Projected Monthly Cost');
+    expect(md).toContain('+$120.00 / mo');
+    expect(md).toContain('~500 runs/mo (configured)');
     expect(md).toContain('test \\| macOS'); // escaped pipe
     expect(md).toContain('slow_case');
     expect(md).toContain('hardcoded-sleep');

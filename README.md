@@ -197,6 +197,9 @@ Once installed globally, run `ci-bloat-guard --base origin/main` in any Git repo
 | `post-comment` | `true` | Post or update a sticky summary comment on the pull request. |
 | `write-job-summary` | `true` | Write the Markdown report to the GitHub Actions Job Summary. |
 | `runner-rates-json` | `''` | JSON object overriding per-minute USD rates by runner label. |
+| `enable-monthly-projection` | `false` | Estimate projected monthly CI cost impact from recent 7–30 day workflow run cadence (zero extra API calls when disabled). |
+| `monthly-runs-estimate` | `0` | Explicit monthly workflow run count override (e.g. `1500`) to project monthly CI cost impact without extra API calls (`0` = auto-estimate when `enable-monthly-projection` is `true`). |
+| `projection-window-days` | `30` | Lookback window in days (`7`–`30`) used when auto-estimating monthly run cadence. |
 
 ## Outputs
 
@@ -209,6 +212,7 @@ Once installed globally, run `ci-bloat-guard --base origin/main` in any Git repo
 | `duration-delta-sec` | Total job compute delta in seconds vs base branch average. |
 | `duration-delta-pct` | Percentage total job compute delta vs base branch average. |
 | `cost-delta-usd` | Estimated cost delta in USD vs base branch average. |
+| `monthly-cost-delta-usd` | Projected monthly compute cost delta in USD based on recent run cadence or `monthly-runs-estimate` (`0.0000` when disabled or unavailable). |
 | `slow-tests-count` | Count of tests exceeding `slow-test-threshold-ms`. |
 | `bloat-findings-count` | Total static bloat & anti-pattern findings in the PR diff. |
 | `budget-exceeded` | `"true"` or `"false"`. |

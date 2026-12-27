@@ -29,6 +29,9 @@ export interface GuardConfig {
   postComment: boolean;
   writeJobSummary: boolean;
   runnerRates: Record<string, number>;
+  enableMonthlyProjection: boolean;
+  monthlyRunsEstimate: number;
+  projectionWindowDays: number;
 }
 
 export interface RawWorkflowJob {
@@ -79,9 +82,20 @@ export interface BaselineComparison {
   costDeltaUsd: number;
 }
 
+export interface MonthlyCostProjection {
+  source: 'configured' | 'workflow-history';
+  estimatedMonthlyRuns: number;
+  monthlyCostUsd: number;
+  monthlyCostDeltaUsd: number | null;
+  sampleRuns?: number;
+  observedDays?: number;
+  shortHistory?: boolean;
+}
+
 export interface CiAnalysisResult {
   currentRun: RunCostSummary | null;
   baseline: BaselineComparison | null;
+  monthlyProjection?: MonthlyCostProjection | null;
   notes: string[];
 }
 

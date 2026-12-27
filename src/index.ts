@@ -61,6 +61,12 @@ export function readConfigFromInputs(): GuardConfig {
     postComment: parseBooleanInput('post-comment', true),
     writeJobSummary: parseBooleanInput('write-job-summary', true),
     runnerRates: parseRunnerRatesJson(core.getInput('runner-rates-json')),
+    enableMonthlyProjection: parseBooleanInput('enable-monthly-projection', false),
+    monthlyRunsEstimate: Math.max(0, Math.floor(parseNumberInput('monthly-runs-estimate', 0))),
+    projectionWindowDays: Math.min(
+      30,
+      Math.max(7, Math.floor(parseNumberInput('projection-window-days', 30)))
+    ),
   };
 }
 
@@ -350,6 +356,9 @@ export async function run(): Promise<void> {
         customRates: config.runnerRates,
         isPullRequestMode: target.effectiveMode === 'pull_request',
         currentJobName: target.effectiveMode === 'pull_request' ? context.job : undefined,
+        enableMonthlyProjection: config.enableMonthlyProjection,
+        monthlyRunsEstimate: config.monthlyRunsEstimate,
+        projectionWindowDays: config.projectionWindowDays,
       });
     } else {
       ciResult.notes.push(
@@ -419,6 +428,10 @@ export async function run(): Promise<void> {
     core.setOutput('duration-delta-sec', String(ciResult.baseline?.durationDeltaSec ?? 0));
     core.setOutput('duration-delta-pct', String(ciResult.baseline?.durationDeltaPct ?? 0));
     core.setOutput('cost-delta-usd', (ciResult.baseline?.costDeltaUsd ?? 0).toFixed(4));
+    core.setOutput(
+      'monthly-cost-delta-usd',
+      (ciResult.monthlyProjection?.monthlyCostDeltaUsd ?? 0).toFixed(4)
+    );
     core.setOutput('slow-tests-count', String(testSummary?.slowTestsCount ?? 0));
     core.setOutput('bloat-findings-count', String(bloatResult?.findings.length ?? 0));
     core.setOutput('budget-exceeded', String(budget.exceeded));

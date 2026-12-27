@@ -19,15 +19,21 @@ describe('index helpers', () => {
     vi.restoreAllMocks();
   });
 
-  it('readConfigFromInputs preserves brace globs in test-report-paths', () => {
+  it('readConfigFromInputs preserves brace globs and monthly projection settings', () => {
     process.env['INPUT_TEST-REPORT-PATHS'] = 'reports/*.{xml,json},junit.xml';
     process.env['INPUT_BASELINE-RUNS'] = '3';
     process.env['INPUT_ENABLE-BLOAT-SCAN'] = 'true';
+    process.env['INPUT_ENABLE-MONTHLY-PROJECTION'] = 'true';
+    process.env['INPUT_MONTHLY-RUNS-ESTIMATE'] = '1500';
+    process.env['INPUT_PROJECTION-WINDOW-DAYS'] = '3'; // clamped up to 7
 
     const config = readConfigFromInputs();
     expect(config.testReportPaths).toEqual(['reports/*.{xml,json}', 'junit.xml']);
     expect(config.baselineRuns).toBe(3);
     expect(config.enableBloatScan).toBe(true);
+    expect(config.enableMonthlyProjection).toBe(true);
+    expect(config.monthlyRunsEstimate).toBe(1500);
+    expect(config.projectionWindowDays).toBe(7);
   });
 
   it('fetchPrDiffFiles batches fixture sizes via GraphQL byteSize without downloading blob contents', async () => {

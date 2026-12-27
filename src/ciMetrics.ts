@@ -2,6 +2,7 @@ import {
   BaselineComparison,
   CiAnalysisResult,
   JobMetric,
+  MonthlyCostProjection,
   RawWorkflowJob,
   RunCostSummary,
 } from './types';
@@ -9,6 +10,9 @@ import { calculateBillableMinutes, resolveRunnerRate, roundUsd } from './pricing
 
 const JOBS_PER_PAGE = 100;
 const MAX_JOB_PAGES = 10;
+const DAYS_PER_MONTH = 30;
+const MIN_HISTORY_DAYS_FLOOR = 7;
+const MS_PER_DAY = 86_400_000;
 
 export interface ActionsApiClient {
   listJobsForWorkflowRun(params: {
@@ -43,15 +47,18 @@ export interface ActionsApiClient {
     branch?: string;
     event?: string;
     status?: string;
+    created?: string;
     per_page?: number;
   }): Promise<{
     data: {
+      total_count?: number;
       workflow_runs: Array<{
         id: number;
         name?: string | null;
         workflow_id: number;
         conclusion: string | null;
         head_branch: string | null;
+        created_at?: string;
       }>;
     };
   }>;
@@ -254,6 +261,150 @@ export function computeBaselineComparison(
   };
 }
 
+export function computeMonthlyCostProjectionFromEstimate(
+  currentRun: RunCostSummary,
+  baseline: BaselineComparison | null,
+  monthlyRunsEstimate: number
+): MonthlyCostProjection | null {
+  const runs = Math.round(monthlyRunsEstimate);
+  if (!Number.isFinite(runs) || runs <= 0) {
+    return null;
+  }
+
+  return {
+    source: 'configured',
+    estimatedMonthlyRuns: runs,
+    monthlyCostUsd: roundUsd(currentRun.totalEstimatedCostUsd * runs),
+    monthlyCostDeltaUsd: baseline ? roundUsd(baseline.costDeltaUsd * runs) : null,
+  };
+}
+
+export function computeMonthlyCostProjectionFromHistory(options: {
+  currentRun: RunCostSummary;
+  baseline: BaselineComparison | null;
+  runTimestampsIso: string[];
+  totalCountInWindow?: number;
+  windowDays: number;
+  nowMs?: number;
+}): MonthlyCostProjection | null {
+  const clampedWindow = Math.min(30, Math.max(7, Math.round(options.windowDays)));
+  const nowMs = options.nowMs ?? Date.now();
+  const parsedTimestamps = options.runTimestampsIso
+    .map((iso) => Date.parse(iso))
+    .filter((ms) => !Number.isNaN(ms) && ms <= nowMs);
+
+  const sampleRuns = Math.max(
+    parsedTimestamps.length,
+    typeof options.totalCountInWindow === 'number' && options.totalCountInWindow > 0
+      ? options.totalCountInWindow
+      : 0
+  );
+
+  if (sampleRuns === 0) {
+    return null;
+  }
+
+  const exceedsSinglePage =
+    typeof options.totalCountInWindow === 'number' && options.totalCountInWindow > 100;
+
+  let observedDays = clampedWindow;
+  let shortHistory = false;
+
+  if (!exceedsSinglePage && parsedTimestamps.length > 0) {
+    const earliestMs = Math.min(...parsedTimestamps);
+    const spanDays = Math.max(0, (nowMs - earliestMs) / MS_PER_DAY);
+    if (spanDays < MIN_HISTORY_DAYS_FLOOR) {
+      shortHistory = true;
+      observedDays = Math.max(1, Math.round(spanDays * 10) / 10);
+    } else {
+      observedDays = Math.min(clampedWindow, Math.round(spanDays * 10) / 10);
+    }
+  }
+
+  // Use a 7-day minimum floor when history is short so bursts in the first few hours
+  // do not extrapolate into unrealistic monthly run totals.
+  const effectiveDays = shortHistory ? MIN_HISTORY_DAYS_FLOOR : Math.max(observedDays, 1);
+  const estimatedMonthlyRuns = Math.max(1, Math.round((sampleRuns / effectiveDays) * DAYS_PER_MONTH));
+
+  return {
+    source: 'workflow-history',
+    estimatedMonthlyRuns,
+    monthlyCostUsd: roundUsd(options.currentRun.totalEstimatedCostUsd * estimatedMonthlyRuns),
+    monthlyCostDeltaUsd: options.baseline
+      ? roundUsd(options.baseline.costDeltaUsd * estimatedMonthlyRuns)
+      : null,
+    sampleRuns,
+    observedDays,
+    shortHistory,
+  };
+}
+
+async function resolveMonthlyProjection(options: {
+  actionsApi: ActionsApiClient;
+  owner: string;
+  repo: string;
+  workflowId: number;
+  currentRun: RunCostSummary;
+  baseline: BaselineComparison | null;
+  enableMonthlyProjection?: boolean;
+  monthlyRunsEstimate?: number;
+  projectionWindowDays?: number;
+  nowMs?: number;
+  notes: string[];
+}): Promise<MonthlyCostProjection | null> {
+  const configuredRuns = options.monthlyRunsEstimate ?? 0;
+  if (configuredRuns > 0) {
+    return computeMonthlyCostProjectionFromEstimate(
+      options.currentRun,
+      options.baseline,
+      configuredRuns
+    );
+  }
+
+  if (!options.enableMonthlyProjection) {
+    return null;
+  }
+
+  const windowDays = Math.min(30, Math.max(7, Math.round(options.projectionWindowDays ?? 30)));
+  const nowMs = options.nowMs ?? Date.now();
+  const sinceDate = new Date(nowMs - windowDays * MS_PER_DAY).toISOString().slice(0, 10);
+
+  try {
+    const historyRes = await options.actionsApi.listWorkflowRuns({
+      owner: options.owner,
+      repo: options.repo,
+      workflow_id: options.workflowId,
+      created: `>=${sinceDate}`,
+      per_page: 100,
+    });
+
+    const timestamps = historyRes.data.workflow_runs
+      .map((r) => r.created_at)
+      .filter((t): t is string => typeof t === 'string' && t.length > 0);
+
+    const projection = computeMonthlyCostProjectionFromHistory({
+      currentRun: options.currentRun,
+      baseline: options.baseline,
+      runTimestampsIso: timestamps,
+      totalCountInWindow: historyRes.data.total_count ?? historyRes.data.workflow_runs.length,
+      windowDays,
+      nowMs,
+    });
+
+    if (projection?.shortHistory) {
+      options.notes.push(
+        `Monthly CI cost projection is based on short workflow history (${projection.sampleRuns} run(s) over ${projection.observedDays}d; using a conservative 7-day floor). Set \`monthly-runs-estimate\` for a fixed cadence.`
+      );
+    }
+
+    return projection;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    options.notes.push(`Skipped monthly CI cost projection (${msg}).`);
+    return null;
+  }
+}
+
 export async function analyzeCiRunAndBaseline(options: {
   actionsApi: ActionsApiClient;
   owner: string;
@@ -265,6 +416,10 @@ export async function analyzeCiRunAndBaseline(options: {
   customRates: Record<string, number>;
   isPullRequestMode?: boolean;
   currentJobName?: string;
+  enableMonthlyProjection?: boolean;
+  monthlyRunsEstimate?: number;
+  projectionWindowDays?: number;
+  nowMs?: number;
 }): Promise<CiAnalysisResult> {
   const notes: string[] = [];
 
@@ -300,19 +455,32 @@ export async function analyzeCiRunAndBaseline(options: {
       notes.push(
         `No completed sibling jobs found yet for this workflow run (${currentRun.excludedInProgressJobs} job(s) currently in progress). For full-workflow CI cost & baseline comparison, run ci-bloat-guard in a trailing job (\`needs: [...]\`) or via \`workflow_run\`.`
       );
-      return { currentRun, baseline: null, notes };
+      return { currentRun, baseline: null, monthlyProjection: null, notes };
     }
 
     if (options.isPullRequestMode && currentRun.excludedInProgressJobs > 1) {
       notes.push(
         `Skipped base-branch baseline comparison because ${currentRun.excludedInProgressJobs} jobs in this workflow are still in progress; comparing a partial run against completed baseline runs would skew deltas. Use \`needs: [...]\` or \`workflow_run\` for complete comparisons.`
       );
-      return { currentRun, baseline: null, notes };
+      return { currentRun, baseline: null, monthlyProjection: null, notes };
     }
 
     const baseBranch = options.baseBranch.trim();
     if (!baseBranch || options.baselineRunsCount <= 0) {
-      return { currentRun, baseline: null, notes };
+      const monthlyProjection = await resolveMonthlyProjection({
+        actionsApi: options.actionsApi,
+        owner: options.owner,
+        repo: options.repo,
+        workflowId,
+        currentRun,
+        baseline: null,
+        enableMonthlyProjection: options.enableMonthlyProjection,
+        monthlyRunsEstimate: options.monthlyRunsEstimate,
+        projectionWindowDays: options.projectionWindowDays,
+        nowMs: options.nowMs,
+        notes,
+      });
+      return { currentRun, baseline: null, monthlyProjection, notes };
     }
 
     const fetchLimit = Math.min(30, Math.max(options.baselineRunsCount * 3, 10));
@@ -356,7 +524,20 @@ export async function analyzeCiRunAndBaseline(options: {
       notes.push(
         `No recent successful runs found on base branch \`${baseBranch}\` or recent PRs for workflow "${workflowName}" to establish a baseline.`
       );
-      return { currentRun, baseline: null, notes };
+      const monthlyProjection = await resolveMonthlyProjection({
+        actionsApi: options.actionsApi,
+        owner: options.owner,
+        repo: options.repo,
+        workflowId,
+        currentRun,
+        baseline: null,
+        enableMonthlyProjection: options.enableMonthlyProjection,
+        monthlyRunsEstimate: options.monthlyRunsEstimate,
+        projectionWindowDays: options.projectionWindowDays,
+        nowMs: options.nowMs,
+        notes,
+      });
+      return { currentRun, baseline: null, monthlyProjection, notes };
     }
 
     const baselineSummaries: RunCostSummary[] = [];
@@ -381,12 +562,25 @@ export async function analyzeCiRunAndBaseline(options: {
       baseBranch,
       baselineSource
     );
-    return { currentRun, baseline, notes };
+    const monthlyProjection = await resolveMonthlyProjection({
+      actionsApi: options.actionsApi,
+      owner: options.owner,
+      repo: options.repo,
+      workflowId,
+      currentRun,
+      baseline,
+      enableMonthlyProjection: options.enableMonthlyProjection,
+      monthlyRunsEstimate: options.monthlyRunsEstimate,
+      projectionWindowDays: options.projectionWindowDays,
+      nowMs: options.nowMs,
+      notes,
+    });
+    return { currentRun, baseline, monthlyProjection, notes };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     notes.push(
       `CI workflow metrics could not be fetched (${message}). Ensure \`actions: read\` permission is granted.`
     );
-    return { currentRun: null, baseline: null, notes };
+    return { currentRun: null, baseline: null, monthlyProjection: null, notes };
   }
 }

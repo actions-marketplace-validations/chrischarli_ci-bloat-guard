@@ -82,6 +82,18 @@ inputs:
     description: 'Optional JSON object overriding per-minute USD rates by runner label (e.g. {"ubuntu-latest": 0.008, "macos-latest": 0.08}).'
     required: false
     default: ''
+  enable-monthly-projection:
+    description: 'Estimate projected monthly CI cost impact using recent workflow run cadence over the last 7-30 days (zero extra API calls when disabled).'
+    required: false
+    default: 'false'
+  monthly-runs-estimate:
+    description: 'Optional explicit monthly workflow run count override (e.g. 1500) to project monthly CI cost impact without extra API calls (0 = auto-estimate when enable-monthly-projection is true).'
+    required: false
+    default: '0'
+  projection-window-days:
+    description: 'Lookback window in days (7-30) used to measure recent workflow run cadence when auto-projecting monthly cost.'
+    required: false
+    default: '30'
 
 outputs:
   total-duration-sec:
@@ -98,6 +110,8 @@ outputs:
     description: 'Percentage duration change compared to base-branch baseline.'
   cost-delta-usd:
     description: 'Estimated cost difference in USD compared to base-branch baseline.'
+  monthly-cost-delta-usd:
+    description: 'Projected monthly compute cost delta in USD based on recent run cadence or monthly-runs-estimate (0.0000 when disabled or unavailable).'
   slow-tests-count:
     description: 'Number of tests exceeding slow-test-threshold-ms.'
   bloat-findings-count:

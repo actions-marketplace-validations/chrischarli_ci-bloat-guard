@@ -77,3 +77,4 @@ jobs:
           slow-test-threshold-ms: '1000'
           max-bloat-findings: '0'
           fail-on-budget-exceeded: 'true'
+          enable-monthly-projection: 'true'
