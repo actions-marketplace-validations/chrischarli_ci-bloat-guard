@@ -27,7 +27,7 @@ inputs:
     required: false
     default: '5'
   test-report-paths:
-    description: 'Comma or newline-separated paths/globs to JUnit XML, Jest/Vitest JSON, Go test JSONL or Playwright JSON test reports.'
+    description: 'Comma or newline-separated paths/globs to JUnit XML, Jest/Vitest JSON, Go test JSONL, Playwright JSON, CTRF JSON or Rust libtest JSONL test reports.'
     required: false
     default: ''
   slow-test-threshold-ms:
@@ -39,7 +39,11 @@ inputs:
     required: false
     default: '10'
   enable-bloat-scan:
-    description: 'Scan PR diff for AI-generated test bloat and anti-patterns (sleeps, unmocked HTTP, giant fixtures, duplicate tests).'
+    description: 'Scan PR diff for AI-generated test bloat and anti-patterns (sleeps, unmocked HTTP, giant fixtures, duplicate/assertionless tests).'
+    required: false
+    default: 'true'
+  enable-workflow-scan:
+    description: 'Scan PR changes to .github/workflows/*.{yml,yaml} for cost spikes (expensive runners, matrix explosions, removed concurrency or cache).'
     required: false
     default: 'true'
   max-fixture-kb:

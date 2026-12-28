@@ -8,6 +8,7 @@ import {
   parseRawUnifiedDiff,
   scanPullRequestDiff,
 } from './bloatScanner';
+import { isWorkflowFile } from './workflowScanner';
 import { parseTestReports, splitReportPaths } from './testReportParser';
 import { evaluateBudgetGates } from './budget';
 import { renderMarkdownReport } from './reporter';
@@ -35,10 +36,11 @@ Usage:
 
 Options:
   --base <ref>                 Git base ref to diff against (default: HEAD)
-  --reports <paths>            Comma-separated JUnit XML or Jest/Vitest JSON report paths/globs
+  --reports <paths>            Comma-separated paths/globs for XML, JSON, or JSONL test reports
   --slow-ms <ms>               Slow test threshold in ms (default: 2000)
   --max-fixture-kb <kb>        Fixture/snapshot size warning limit in KB (default: 100)
   --max-bloat-findings <n>     Exit code 1 if high-severity findings exceed <n> (default: -1, disabled)
+  --no-workflow-scan           Disable GitHub Actions workflow YAML cost guard
   --json                       Print JSON report instead of Markdown
   --help                       Show this help message
 `);
@@ -73,14 +75,15 @@ export function collectUntrackedDiffFiles(cwd: string): PullRequestDiffFile[] {
       continue;
     }
 
-    const isFixture = isFixtureOrSnapshotFile(relPath);
-    const isTest = !isFixture && isTestFile(relPath);
-    const isSource = !isFixture && !isTest && isSourceCodeFile(relPath);
+    const isWorkflow = isWorkflowFile(relPath);
+    const isFixture = !isWorkflow && isFixtureOrSnapshotFile(relPath);
+    const isTest = !isWorkflow && !isFixture && isTestFile(relPath);
+    const isSource = !isWorkflow && !isFixture && !isTest && isSourceCodeFile(relPath);
 
     let patch: string | undefined;
     let additions = 0;
 
-    if ((isTest || isSource) && stats.size <= MAX_TEXT_READ_BYTES) {
+    if ((isWorkflow || isTest || isSource) && stats.size <= MAX_TEXT_READ_BYTES) {
       const content = readFileSync(absPath, 'utf8');
       if (!content.includes('\u0000')) {
         const normalized = content.endsWith('\r\n')
@@ -90,7 +93,7 @@ export function collectUntrackedDiffFiles(cwd: string): PullRequestDiffFile[] {
             : content;
         const lines = normalized.length === 0 ? [] : normalized.split(/\r?\n/);
         additions = lines.length;
-        if (isTest && lines.length > 0) {
+        if ((isWorkflow || isTest) && lines.length > 0) {
           patch = `@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`;
         }
       }
@@ -134,6 +137,7 @@ export function runCli(
   const slowMs = Number(getArgValue(argv, '--slow-ms') ?? '2000');
   const maxFixtureKb = Number(getArgValue(argv, '--max-fixture-kb') ?? '100');
   const maxBloatFindings = Number(getArgValue(argv, '--max-bloat-findings') ?? '-1');
+  const enableWorkflowScan = !hasFlag(argv, '--no-workflow-scan');
   const asJson = hasFlag(argv, '--json');
 
   let rawDiff = '';
@@ -161,6 +165,7 @@ export function runCli(
     maxTestToSrcRatio: 5,
     minTestLinesForRatio: 150,
     cwd,
+    enableWorkflowScan,
   });
 
   const reportPatterns = splitReportPaths(reportsArg);

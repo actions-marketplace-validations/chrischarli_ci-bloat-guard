@@ -84,4 +84,37 @@ describe('local CLI', () => {
     expect(res.exitCode).toBe(0);
     expect(res.output).toContain('ci-bloat-guard (local CLI)');
   });
+
+  it('scans untracked workflow YAML files and supports --no-workflow-scan', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-bloat-guard-cli-wf-'));
+    try {
+      execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+        cwd: dir,
+        stdio: 'ignore',
+      });
+      writeFileSync(join(dir, 'README.md'), '# demo\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' });
+
+      mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
+      writeFileSync(
+        join(dir, '.github', 'workflows', 'ci.yml'),
+        'jobs:\n  build:\n    runs-on: macos-latest\n'
+      );
+
+      const enabled = runCli(['--base', 'HEAD', '--max-bloat-findings', '0', '--json'], dir);
+      expect(enabled.exitCode).toBe(1);
+      expect(enabled.report?.bloat?.findings.map((f) => f.ruleId)).toContain(
+        'workflow-expensive-runner'
+      );
+
+      const disabled = runCli(['--base', 'HEAD', '--no-workflow-scan', '--json'], dir);
+      expect(disabled.exitCode).toBe(0);
+      expect(disabled.report?.bloat?.findings).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

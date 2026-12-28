@@ -23,6 +23,7 @@ describe('index helpers', () => {
     process.env['INPUT_TEST-REPORT-PATHS'] = 'reports/*.{xml,json},junit.xml';
     process.env['INPUT_BASELINE-RUNS'] = '3';
     process.env['INPUT_ENABLE-BLOAT-SCAN'] = 'true';
+    process.env['INPUT_ENABLE-WORKFLOW-SCAN'] = 'false';
     process.env['INPUT_ENABLE-MONTHLY-PROJECTION'] = 'true';
     process.env['INPUT_MONTHLY-RUNS-ESTIMATE'] = '1500';
     process.env['INPUT_PROJECTION-WINDOW-DAYS'] = '3'; // clamped up to 7
@@ -31,6 +32,7 @@ describe('index helpers', () => {
     expect(config.testReportPaths).toEqual(['reports/*.{xml,json}', 'junit.xml']);
     expect(config.baselineRuns).toBe(3);
     expect(config.enableBloatScan).toBe(true);
+    expect(config.enableWorkflowScan).toBe(false);
     expect(config.enableMonthlyProjection).toBe(true);
     expect(config.monthlyRunsEstimate).toBe(1500);
     expect(config.projectionWindowDays).toBe(7);

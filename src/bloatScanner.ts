@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { BloatFinding, BloatScanResult, PullRequestDiffFile } from './types';
+import { isWorkflowFile, scanWorkflowFile } from './workflowScanner';
 
 export interface AddedDiffLine {
   lineNumber: number;
@@ -12,6 +13,9 @@ export interface BloatScanOptions {
   maxTestToSrcRatio: number;
   minTestLinesForRatio: number;
   cwd?: string;
+  enableTestScan?: boolean;
+  enableWorkflowScan?: boolean;
+  runnerRates?: Record<string, number>;
 }
 
 const TEST_FILE_PATTERNS = [
@@ -370,9 +374,20 @@ interface ExtractedTestBlock {
   name: string;
   startLine: number;
   bodyLines: string[];
+  codeLines: string[];
+  ignored: boolean;
+  isJsStyle: boolean;
 }
 
-function extractAddedTestBlocks(addedLines: AddedDiffLine[]): ExtractedTestBlock[] {
+const ASSERTION_PATTERN =
+  /\b(?:expect|assert\w*|should|rejects|resolves|toThrow|toBe\w*|toEqual|toStrictEqual|toContain\w*|toMatch\w*|toHave\w*|fail|verify)\s*[(.!]|(?:\b(?:t|require|assert|Assertions|Assert|pytest|unittest)\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow|raises|warns|approx|[A-Z]\w+))|\bassert\b|\bassert_(?:eq|ne)!/;
+
+const SMOKE_TEST_NAME_HINT = /\b(smoke|does not throw|doesn't throw|renders without crashing)\b/i;
+
+function extractAddedTestBlocks(
+  addedLines: AddedDiffLine[],
+  codeOnlyLines: string[]
+): ExtractedTestBlock[] {
   const blocks: ExtractedTestBlock[] = [];
   const testHeaderRegex =
     /^\s*(?:(?:it|test)(?:\.(?:only|skip|concurrent))?\s*\(\s*['"`]([^'"`]+)['"`]|def\s+(test_[a-zA-Z0-9_]+)\s*\(|func\s+(Test[a-zA-Z0-9_]+)\s*\()/;
@@ -380,7 +395,10 @@ function extractAddedTestBlocks(addedLines: AddedDiffLine[]): ExtractedTestBlock
   let current: ExtractedTestBlock | null = null;
   let lastLineNumber = -1;
 
-  for (const entry of addedLines) {
+  for (let idx = 0; idx < addedLines.length; idx += 1) {
+    const entry = addedLines[idx];
+    const codeOnly = codeOnlyLines[idx] ?? '';
+    const prevEntry = idx > 0 ? addedLines[idx - 1] : null;
     const isContiguous = lastLineNumber === -1 || entry.lineNumber === lastLineNumber + 1;
     const match = entry.content.match(testHeaderRegex);
 
@@ -388,10 +406,20 @@ function extractAddedTestBlocks(addedLines: AddedDiffLine[]): ExtractedTestBlock
       if (current && current.bodyLines.length >= 4) {
         blocks.push(current);
       }
+      const headerIgnored =
+        INLINE_IGNORE_REGEX.test(entry.content) ||
+        Boolean(
+          prevEntry &&
+            prevEntry.lineNumber === entry.lineNumber - 1 &&
+            NEXT_LINE_IGNORE_REGEX.test(prevEntry.content)
+        );
       current = {
         name: match[1] || match[2] || match[3] || 'unnamed-test',
         startLine: entry.lineNumber,
         bodyLines: [],
+        codeLines: [],
+        ignored: headerIgnored,
+        isJsStyle: Boolean(match[1]),
       };
     } else if (current) {
       if (!isContiguous) {
@@ -400,7 +428,11 @@ function extractAddedTestBlocks(addedLines: AddedDiffLine[]): ExtractedTestBlock
         }
         current = null;
       } else {
+        if (INLINE_IGNORE_REGEX.test(entry.content)) {
+          current.ignored = true;
+        }
         current.bodyLines.push(entry.content);
+        current.codeLines.push(codeOnly);
       }
     }
 
@@ -418,6 +450,8 @@ export function scanPullRequestDiff(
   files: PullRequestDiffFile[],
   options: BloatScanOptions
 ): BloatScanResult {
+  const enableTestScan = options.enableTestScan !== false;
+  const enableWorkflowScan = options.enableWorkflowScan !== false;
   const findings: BloatFinding[] = [];
   let testFilesChanged = 0;
   let addedTestLines = 0;
@@ -429,6 +463,20 @@ export function scanPullRequestDiff(
   >();
 
   for (const file of files) {
+    // Rule group W: GitHub Actions workflow YAML cost & safety guard
+    if (enableWorkflowScan && isWorkflowFile(file.filename)) {
+      findings.push(
+        ...scanWorkflowFile(file, {
+          runnerRates: options.runnerRates,
+        })
+      );
+      continue;
+    }
+
+    if (!enableTestScan) {
+      continue;
+    }
+
     const isFixture = isFixtureOrSnapshotFile(file.filename);
     const isTest = !isFixture && isTestFile(file.filename);
 
@@ -548,16 +596,41 @@ export function scanPullRequestDiff(
       }
     }
 
-    // Rule 4: Duplicate copy-pasted test blocks (AI-generated unparameterized tests)
-    const blocks = extractAddedTestBlocks(addedLines);
+    // Rule 4 & 5: Duplicate copy-pasted test blocks and assertionless AI-generated tests
+    const blocks = extractAddedTestBlocks(addedLines, codeOnlyLines);
     for (const block of blocks) {
       const signature = normalizeTestBody(block.bodyLines);
-      if (signature.length < 40) {
-        continue;
+      if (signature.length >= 40) {
+        const list = duplicateBodyMap.get(signature) ?? [];
+        list.push({ file: file.filename, name: block.name, line: block.startLine });
+        duplicateBodyMap.set(signature, list);
       }
-      const list = duplicateBodyMap.get(signature) ?? [];
-      list.push({ file: file.filename, name: block.name, line: block.startLine });
-      duplicateBodyMap.set(signature, list);
+
+      if (!block.ignored && !SMOKE_TEST_NAME_HINT.test(block.name)) {
+        const nonEmptyCodeLines = block.codeLines
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0 && !/^[}\]);,]+$/.test(l));
+        const looksClosed =
+          !block.isJsStyle ||
+          block.bodyLines.some((l) => /^\s*\}\s*\)\s*;?\s*$/.test(l));
+        const joinedCode = block.codeLines.join('\n');
+
+        if (
+          looksClosed &&
+          nonEmptyCodeLines.length >= 3 &&
+          !ASSERTION_PATTERN.test(joinedCode)
+        ) {
+          findings.push({
+            ruleId: 'assertionless-test',
+            severity: 'medium',
+            file: file.filename,
+            line: block.startLine,
+            message: `Added test "${block.name}" (${nonEmptyCodeLines.length} statements) has no obvious assertions.`,
+            suggestion:
+              'Add explicit assertions (e.g., expect/assert) or remove no-op AI-generated tests that inflate CI time without catching regressions.',
+          });
+        }
+      }
     }
   }
 

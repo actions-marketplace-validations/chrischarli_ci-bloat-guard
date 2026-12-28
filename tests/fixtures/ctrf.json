@@ -1,0 +1,51 @@
+{
+  "results": {
+    "tool": {
+      "name": "example-runner"
+    },
+    "summary": {
+      "tests": 5,
+      "passed": 1,
+      "failed": 1,
+      "skipped": 1,
+      "pending": 1,
+      "other": 1,
+      "start": 0,
+      "stop": 1101
+    },
+    "tests": [
+      {
+        "name": "cache hit",
+        "status": "passed",
+        "duration": 450,
+        "suite": [
+          "api",
+          "cache"
+        ],
+        "filePath": "src/cache.test.ts"
+      },
+      {
+        "name": "cache miss",
+        "status": "failed",
+        "duration": 651,
+        "suite": "api",
+        "filePath": "src/cache.test.ts"
+      },
+      {
+        "name": "slow backend",
+        "status": "skipped",
+        "duration": 0
+      },
+      {
+        "name": "pending backend",
+        "status": "pending",
+        "duration": 0
+      },
+      {
+        "name": "inconclusive",
+        "status": "other",
+        "duration": 0
+      }
+    ]
+  }
+}

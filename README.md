@@ -1,8 +1,9 @@
 # 🛡️ CI Bloat Guard
 
 [![CI](https://github.com/chrischarli/ci-bloat-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/chrischarli/ci-bloat-guard/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/ci-bloat-guard?logo=npm&color=cb3837)](https://www.npmjs.com/package/ci-bloat-guard)
+[![npm downloads](https://img.shields.io/npm/dm/ci-bloat-guard?logo=npm&color=blue)](https://www.npmjs.com/package/ci-bloat-guard)
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-CI%20Bloat%20Guard-blue?logo=github)](https://github.com/marketplace/actions/ci-bloat-guard)
-[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-%40chrischarli%2Fci--bloat--guard-blue?logo=npm)](https://github.com/chrischarli/ci-bloat-guard/packages)
 [![Release](https://img.shields.io/github/v/release/chrischarli/ci-bloat-guard)](https://github.com/chrischarli/ci-bloat-guard/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -10,31 +11,38 @@
 
 AI coding agents accelerate pull request volume—but they also frequently introduce redundant tests, hardcoded `sleep()` calls, oversized snapshot fixtures, and unmocked HTTP calls that quietly bloat CI runtime and inflate monthly GitHub Actions compute bills.
 
-**`ci-bloat-guard`** is a zero-config GitHub Action (`node24`) and local CLI that inspects every pull request across three dimensions and posts a single sticky summary comment:
+**`ci-bloat-guard`** is a zero-config GitHub Action (`node24`) and local CLI that inspects every pull request across four dimensions and posts a single sticky summary comment:
 
-1. **CI Cost & Duration Baseline Comparison** — Compares PR **total job compute**, **end-to-end wall-clock duration**, GitHub's per-job rounded-up billable minutes, and estimated compute cost against the rolling average of recent successful runs on your base branch (`main`).
-2. **Slow Test Leaderboard** — Parses **JUnit XML** (pytest, Go `gotestsum`, Rust `nextest`, Maven, Gradle, Vitest/Jest JUnit), **Jest / Vitest JSON**, **Go test JSON** and **Playwright JSON** reports (with brace globs like `reports/*.{xml,json,jsonl}`) to pinpoint the slowest tests and surface test failures immediately.
-3. **AI Test Bloat Static Scanner** — Scans only newly added PR diff lines (plus exact Git blob sizes for fixtures/snapshots in `workflow_run` mode) to catch:
-   - Hardcoded delays (`time.sleep`, `asyncio.sleep`, `Thread.sleep`, `page.waitForTimeout`, `cy.wait(<ms>)`, `setTimeout >= 500ms`)
-   - Unmocked external HTTP calls in tests (`fetch`, `axios`, `requests`, `httpx`, `http.Get`)
-   - Oversized snapshot / fixture files (`.snap`, `.json`, `.csv`, `.har`, etc.)
-   - Copy-pasted / unparameterized duplicate test blocks
-   - Disproportionate test-to-source line bloat ratios (excluding fixture/snapshot files from test line counts)
-4. **Inline PR Annotations & Optional Budget Gates** — Annotates flagged lines directly on the PR **Files Changed** tab via GitHub Actions annotations, and optionally fails CI when duration regression %, estimated run cost, or high-severity bloat findings exceed your configured limits.
+1. **CI Cost, Duration & Monthly Projection** — Compares PR **total job compute**, **end-to-end wall-clock duration**, GitHub's per-job rounded-up billable minutes, estimated compute cost, and optional **projected monthly CI cost impact** against the rolling average of recent successful runs on your base branch (`main`).
+2. **Workflow YAML Cost-Spike Guard** — Zero-config static inspection of PR edits to `.github/workflows/*.{yml,yaml}` to catch silent bill multipliers before merge:
+   - Runner switches/additions to expensive tiers (`macos-*` 10×, `ubuntu-*-8-cores` 4×+, `windows-*` 2×)
+   - Matrix explosions multiplying job count per PR
+   - Removed `concurrency` / `cancel-in-progress: true` safeguards
+   - Removed dependency caching (`actions/cache` or `setup-*` cache inputs)
+3. **Slow Test Leaderboard** — Parses **JUnit XML** (pytest, Go `gotestsum`, Rust `nextest`, Maven, Gradle, Vitest/Jest JUnit), **Jest / Vitest JSON**, **Go test JSON**, **Playwright JSON**, **CTRF JSON** and **Rust libtest JSONL** reports (with brace globs like `reports/*.{xml,json,jsonl}`) to pinpoint the slowest tests and surface test failures immediately.
+4. **AI Test Bloat Static Scanner & Inline Annotations** — Scans only newly added PR diff lines (plus exact Git blob sizes for fixtures/snapshots in `workflow_run` mode) to catch hardcoded sleeps, unmocked external HTTP calls, oversized fixtures/snapshots, copy-pasted duplicate test blocks, **assertionless AI-generated tests**, and disproportionate test-to-source line bloat—emitting inline annotations directly on the PR **Files Changed** tab and optional CI budget gates.
 
 ---
 
-## Go and Playwright reports
+## PR Comment Preview
+
+Example report catching a costly AI-generated PR (workflow runner switch to `macos-latest`, removed `concurrency`, hardcoded sleep, unmocked HTTP call, and assertionless test):
+
+<p align="center">
+  <img src="docs/pr-comment-caught-bloat.png" alt="CI Bloat Guard catching CI cost spike and AI test bloat on a Pull Request" width="820" />
+</p>
+
+> Also see a live healthy run posted on this repository's [PR #2](https://github.com/chrischarli/ci-bloat-guard/pull/2) ([screenshot](docs/pr-comment-preview.png)).
+
+---
+
+## Native JSON test reports
 
 Save Go events with `go test -json ./... > reports/go.jsonl` or a Playwright report with `npx playwright test --reporter=json > reports/playwright.json`. Include these files in the report paths. Go package summaries are excluded. Playwright retries count as one test with the reported outcome (or the last attempt’s status if the outcome is absent) and the combined duration of all attempts.
 
-## Live PR Comment Preview
+CTRF reports use `results.tests[]` with durations in milliseconds. Suite hierarchies and file paths are retained. The leaderboard groups CTRF's `pending` and `other` outcomes with skipped tests rather than reporting a pass or failure.
 
-Real comment posted by `ci-bloat-guard` on [PR #2](https://github.com/chrischarli/ci-bloat-guard/pull/2):
-
-<p align="center">
-  <img src="docs/pr-comment-preview.png" alt="CI Bloat Guard PR Comment Preview" width="760" />
-</p>
+For Rust libtest, capture the JSON event stream with `cargo +nightly test --tests -- -Z unstable-options --format json --report-time > reports/rust.jsonl`. Only completed test events count; their `exec_time` is converted from seconds to milliseconds. Tests without timing information count with zero duration.
 
 ---
 
@@ -144,29 +152,32 @@ jobs:
 
 ## Local CLI Usage
 
-You can scan your local branch diff (including newly created **untracked** test and fixture files) and test reports before pushing—no npm registry account or build step required:
+You can scan your local branch diff (including newly created **untracked** test, workflow YAML, and fixture files) and test reports before pushing:
 
 ```bash
-# Run directly from GitHub via npx (no global install required)
-npx github:chrischarli/ci-bloat-guard --base origin/main
+# Run directly via npx (zero install required)
+npx ci-bloat-guard --base origin/main
 
-# Pin a specific release tag and parse JUnit XML, Vitest/Jest, Go, or Playwright JSON reports
-npx github:chrischarli/ci-bloat-guard#v0.2.3 --base origin/main --reports "reports/*.{xml,json,jsonl}" --slow-ms 1500
+# Parse JUnit XML, Vitest/Jest, Go, Playwright, CTRF, or Rust libtest reports
+npx ci-bloat-guard --base origin/main --reports "reports/*.{xml,json,jsonl}" --slow-ms 1500
 
-# Fail locally (exit code 1) if any high-severity test bloat findings exist
-npx github:chrischarli/ci-bloat-guard --base origin/main --max-bloat-findings 0
+# Fail locally (exit code 1) if any high-severity test or workflow cost findings exist
+npx ci-bloat-guard --base origin/main --max-bloat-findings 0
 ```
 
 ### Install globally with `npm`
 
 ```bash
-# Option A: Install directly from GitHub (always works without auth)
+# Option A: Install from npmjs.org (recommended)
+npm install -g ci-bloat-guard
+
+# Option B: Install directly from GitHub
 npm install -g github:chrischarli/ci-bloat-guard
 
-# Option B: Install the slim pre-built npm tarball attached to each GitHub Release
-npm install -g https://github.com/chrischarli/ci-bloat-guard/releases/download/v0.2.3/ci-bloat-guard-0.2.3.tgz
+# Option C: Install the slim pre-built npm tarball attached to each GitHub Release
+npm install -g https://github.com/chrischarli/ci-bloat-guard/releases/download/v0.3.0/ci-bloat-guard-0.3.0.tgz
 
-# Option C: Install from GitHub Packages npm registry (requires GitHub token auth for npm.pkg.github.com)
+# Option D: Install from GitHub Packages npm registry (requires GitHub token auth for npm.pkg.github.com)
 npm install -g @chrischarli/ci-bloat-guard --registry=https://npm.pkg.github.com
 ```
 
@@ -183,10 +194,11 @@ Once installed globally, run `ci-bloat-guard --base origin/main` in any Git repo
 | `workflow-name` | `''` | Optional display override for the analyzed workflow name. |
 | `base-branch` | PR base branch | Branch used to calculate rolling baseline CI metrics. |
 | `baseline-runs` | `5` | Number of recent successful base-branch runs to average (`0` disables baseline lookup). |
-| `test-report-paths` | `''` | Comma or newline-separated paths/globs (including `{xml,json,jsonl}` braces) to JUnit XML, Jest/Vitest JSON, Go test JSONL or Playwright JSON reports. |
+| `test-report-paths` | `''` | Comma or newline-separated paths/globs (including `{xml,json,jsonl}` braces) to JUnit XML, Jest/Vitest JSON, Go test JSONL, Playwright JSON, CTRF JSON or Rust libtest JSONL reports. |
 | `slow-test-threshold-ms` | `2000` | Threshold in milliseconds to flag individual slow tests. |
 | `top-slow-tests` | `10` | Maximum number of slowest tests listed in the report. |
 | `enable-bloat-scan` | `true` | Enable static AI test bloat scanning on PR diff lines. |
+| `enable-workflow-scan` | `true` | Enable static cost-spike scanning on PR edits to `.github/workflows/*.{yml,yaml}`. |
 | `max-fixture-kb` | `100` | Flag added/modified fixture or snapshot files larger than this size in KB. |
 | `max-test-to-src-ratio` | `5` | Warn when added test lines exceed this multiple of added source lines. |
 | `min-test-lines-for-ratio` | `150` | Minimum added test lines before checking test-to-source ratio. |
@@ -219,17 +231,22 @@ Once installed globally, run `ci-bloat-guard --base origin/main` in any Git repo
 
 ---
 
-## Static Bloat Detection Rules
+## Static Bloat & Workflow Cost Guard Rules
 
 | Rule ID | Severity | What It Catches |
 | :--- | :--- | :--- |
+| `workflow-expensive-runner` | High / Medium | PR edits to `.github/workflows/*.{yml,yaml}` switching to or adding high-cost runners (`macos-*` 10×, `ubuntu-*-8-cores` 4×+, `windows-*` 2×) while ignoring same-tier version bumps (e.g., `macos-14` → `macos-15`). |
+| `workflow-matrix-expansion` | High / Medium | Workflow `strategy.matrix` expansions that sharply multiply CI job count per PR (e.g., expanding to 6+ combinations or rapidly growing a matrix dimension). |
+| `workflow-removed-concurrency` | Medium | Removing `concurrency` or disabling `cancel-in-progress: true`, causing rapid pushes to the same PR to burn parallel billed minutes. |
+| `workflow-removed-cache` | Medium | Removing `actions/cache` or `setup-*` dependency caching without a replacement (ignores version bumps like `actions/cache@v3` → `@v4`). |
 | `hardcoded-sleep` | High | `time.sleep()`, `asyncio.sleep()`, `Thread.sleep()`, `time.Sleep()`, `page.waitForTimeout()`, `cy.wait(<ms>)`, and `setTimeout(..., >=500ms)` added in test code (ignores string literals, comments, and `// ci-bloat-guard-ignore` lines). |
 | `unmocked-network` | High | Direct external HTTP calls (`fetch`, `axios`, `requests`, `httpx`, `http.Get`) in test code (excludes `localhost`, `127.0.0.1`, `example.com`, string literals, mock stubs, and `// ci-bloat-guard-ignore` lines). |
 | `oversized-fixture` | Medium / High | Added or updated test fixtures/snapshots (`.snap`, `.json`, `.csv`, `.har`, `.sql`, etc.) exceeding `max-fixture-kb` (checked via batched GitHub GraphQL `byteSize` in `workflow_run` mode and disk size locally). |
 | `duplicate-test-block` | Medium / High | Copy-pasted / near-identical test blocks added in the same PR (after normalizing literals), suggesting table-driven / parameterized tests. |
+| `assertionless-test` | Medium | Newly added test blocks with multiple statements but no obvious assertions (`expect`, `assert`, `pytest.raises`, `t.Error`, `assert_eq!`, etc.)—catching no-op AI-generated tests (ignores explicit smoke tests). |
 | `test-to-source-ratio` | Low | PRs adding large amounts of test code relative to source code above `max-test-to-src-ratio` (excludes fixture/snapshot files). |
 
-> **Suppressing intentional cases:** Add `// ci-bloat-guard-ignore` (or `# ci-bloat-guard-ignore` in Python) on the same line, or `// ci-bloat-guard-ignore-next-line` on the line above, to silence an intentional delay or HTTP call in a test.
+> **Suppressing intentional cases:** Add `// ci-bloat-guard-ignore` (or `# ci-bloat-guard-ignore` in Python / workflow YAML) on the same line, or `// ci-bloat-guard-ignore-next-line` / `# ci-bloat-guard-ignore-next-line` on the line above, to silence an intentional case.
 
 ---
 

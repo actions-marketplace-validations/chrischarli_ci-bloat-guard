@@ -29601,8 +29601,9 @@ var HTML_PATTERNS = [
   {
     id: "html-inline-event-handler",
     description: "Inline event handler attributes: onclick=, onerror=, onload=, etc.",
-    // \bon ensures we match a word boundary so "phonetic=" is not caught
-    pattern: /\bon\w{1,30}\s*=/i
+    // Attribute position only: start of input, whitespace, `/`, a closing quote, or an entity for one.
+    // `\b` alone also matches after `?`/`&` in URLs.
+    pattern: /(?:^|[\s"'/<]|&(?:quot|apos|sol);?)on\w{1,30}\s*=/i
   },
   {
     id: "html-entity-obfuscated-script",
@@ -29768,12 +29769,13 @@ var SVG_PATTERNS = [
   {
     id: "svg-event-handler",
     description: "SVG-specific event handler attributes: onload=, onerror=, onactivate=, etc.",
-    pattern: /\bon(?:load|error|activate|begin|end|repeat|focus|blur|click|mouse\w{1,20}|key\w{1,20})\s*=/i
+    // Attribute position only, including &quot; &apos; &sol; before on*=.
+    pattern: /(?:^|[\s"'/<]|&(?:quot|apos|sol);?)on(?:load|error|activate|begin|end|repeat|focus|blur|click|mouse\w{1,20}|key\w{1,20})\s*=/i
   },
   {
     id: "svg-handler-generic",
     description: "Generic on* handler catch-all for SVG attributes",
-    pattern: /\bon\w{1,30}\s*=/i
+    pattern: /(?:^|[\s"'/<]|&(?:quot|apos|sol);?)on\w{1,30}\s*=/i
   },
   {
     id: "svg-filter-feimage",
@@ -31405,11 +31407,52 @@ function playwrightCases(suites) {
   for (const suite of suites) visit(suite, []);
   return cases;
 }
+function ctrfCases(tests) {
+  const cases = [];
+  for (const test of tests) {
+    if (!test || typeof test.name !== "string" || !test.name || !["passed", "failed", "skipped", "pending", "other"].includes(test.status)) continue;
+    const file = typeof test.filePath === "string" ? test.filePath : void 0;
+    const suite = Array.isArray(test.suite) ? test.suite.join(" > ") : test.suite;
+    cases.push({
+      name: test.name,
+      suite: typeof suite === "string" && suite || file || "unknown-suite",
+      file,
+      durationMs: typeof test.duration === "number" && Number.isFinite(test.duration) && test.duration >= 0 ? Math.round(test.duration) : 0,
+      // The leaderboard has no separate pending or indeterminate outcome.
+      status: test.status === "passed" || test.status === "failed" ? test.status : "skipped"
+    });
+  }
+  return cases;
+}
+function rustCases(lines) {
+  const cases = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const { type, event, name, exec_time: seconds } = JSON.parse(line);
+    if (type !== "test" || typeof name !== "string" || !name || !["ok", "failed", "ignored"].includes(event)) continue;
+    const duration = typeof seconds === "number" ? seconds * 1e3 : 0;
+    const separator = name.lastIndexOf("::");
+    cases.push({
+      name,
+      suite: separator > 0 ? name.slice(0, separator) : "libtest",
+      durationMs: Number.isFinite(duration) && duration > 0 ? Math.round(duration) : 0,
+      status: event === "ok" ? "passed" : event === "failed" ? "failed" : "skipped"
+    });
+  }
+  return cases;
+}
 function parseJsonReport(content) {
   const trimmed = content.trim();
   const newline = trimmed.indexOf("\n");
   const first = newline < 0 ? trimmed : trimmed.slice(0, newline).trimEnd();
-  if (first.endsWith("}") && typeof JSON.parse(first)?.Action === "string") {
+  let header;
+  if (first.endsWith("}")) {
+    try {
+      header = JSON.parse(first);
+    } catch {
+    }
+  }
+  if (typeof header?.Action === "string") {
     const cases = [];
     for (const line of trimmed.split("\n")) {
       if (!line.trim()) continue;
@@ -31424,9 +31467,14 @@ function parseJsonReport(content) {
     }
     return cases;
   }
-  const report = JSON.parse(content);
-  if (!report.testResults && Array.isArray(report.suites)) return playwrightCases(report.suites);
-  return jestCases(report);
+  if ((header?.type === "suite" || header?.type === "test") && typeof header.event === "string") {
+    return rustCases(trimmed.split("\n"));
+  }
+  const report = newline < 0 && header ? header : JSON.parse(content);
+  if (report.testResults) return jestCases(report);
+  if (Array.isArray(report.suites)) return playwrightCases(report.suites);
+  if (Array.isArray(report.results?.tests)) return ctrfCases(report.results.tests);
+  return [];
 }
 function parseTestReports(options) {
   const files = resolveReportFiles(options.patterns, options.cwd);
@@ -31477,6 +31525,439 @@ function parseTestReports(options) {
 // src/bloatScanner.ts
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = require("node:path");
+
+// src/workflowScanner.ts
+var WORKFLOW_FILE_REGEX = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+var INLINE_IGNORE_REGEX = /ci-bloat-guard-ignore(?!-next-line)\b/i;
+var NEXT_LINE_IGNORE_REGEX = /ci-bloat-guard-ignore-next-line\b/i;
+var NON_MATRIX_ARRAY_KEYS = /* @__PURE__ */ new Set([
+  "branches",
+  "branches-ignore",
+  "paths",
+  "paths-ignore",
+  "tags",
+  "tags-ignore",
+  "types",
+  "needs",
+  "runs-on",
+  "secrets",
+  "permissions",
+  "include",
+  "exclude",
+  "workflows"
+]);
+var EXPENSIVE_RUNNER_TOKEN_REGEX = /\b(macos-[\w.-]+|windows-[\w.-]+|ubuntu-[\w.-]+-\d+-cores?)\b/gi;
+var CACHE_ACTION_REGEX = /\buses\s*:\s*['"]?(?:actions\/cache|Swatinem\/rust-cache|actions\/setup-[\w-]+)@/i;
+var EXPLICIT_CACHE_ACTION_REGEX = /\buses\s*:\s*['"]?(?:actions\/cache|Swatinem\/rust-cache)@/i;
+var CACHE_INPUT_REGEX = /^\s*cache\s*:\s*['"]?(npm|yarn|pnpm|pip|pipenv|poetry|gradle|maven|sbt|go|cargo|bundler|composer|nuget|true)\b/i;
+function isWorkflowFile(filename) {
+  const normalized = filename.replace(/\\/g, "/");
+  return WORKFLOW_FILE_REGEX.test(normalized);
+}
+function stripYamlComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === "#" && !inSingle && !inDouble) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+function parsePatchHunks(patch) {
+  const lines = patch.split(/\r?\n/);
+  const hunks = [];
+  let current = null;
+  let newLine = 0;
+  for (const line of lines) {
+    const hunkMatch = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunkMatch) {
+      if (current) {
+        hunks.push(current);
+      }
+      newLine = Number.parseInt(hunkMatch[1], 10);
+      current = {
+        firstNewLine: Math.max(1, newLine),
+        added: [],
+        removed: [],
+        context: [],
+        allNewLines: [],
+        allOldLines: []
+      };
+      continue;
+    }
+    if (!current) {
+      continue;
+    }
+    if (line.startsWith("+")) {
+      const entry = { lineNumber: newLine, content: line.slice(1) };
+      current.added.push(entry);
+      current.allNewLines.push(entry);
+      newLine += 1;
+    } else if (line.startsWith("-")) {
+      const content = line.slice(1);
+      current.removed.push(content);
+      current.allOldLines.push(content);
+    } else if (line.startsWith("\\")) {
+    } else {
+      const content = line.startsWith(" ") ? line.slice(1) : line;
+      const entry = { lineNumber: newLine, content };
+      current.context.push(entry);
+      current.allNewLines.push(entry);
+      current.allOldLines.push(content);
+      newLine += 1;
+    }
+  }
+  if (current) {
+    hunks.push(current);
+  }
+  return hunks;
+}
+function extractRunsOnLabels(rawLine) {
+  const code = stripYamlComment(rawLine).trim();
+  const match = code.match(/^runs-on\s*:\s*(.+)$/i);
+  if (!match) {
+    return null;
+  }
+  const value = match[1].trim();
+  if (!value || value.includes("${{")) {
+    return null;
+  }
+  if (value.startsWith("[") && value.endsWith("]")) {
+    const items = value.slice(1, -1).split(",").map((s) => s.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  const single = value.replace(/^['"]|['"]$/g, "").trim();
+  return single ? [single] : null;
+}
+function isLineIgnored(line, allNewLines) {
+  if (INLINE_IGNORE_REGEX.test(line.content)) {
+    return true;
+  }
+  const prev = allNewLines.find((entry) => entry.lineNumber === line.lineNumber - 1);
+  if (prev && NEXT_LINE_IGNORE_REGEX.test(prev.content)) {
+    return true;
+  }
+  return false;
+}
+function parseInlineArray(rawLine) {
+  const code = stripYamlComment(rawLine).trim();
+  const match = code.match(/^([a-zA-Z0-9_-]+)\s*:\s*\[([^\]]*)\]\s*$/);
+  if (!match) {
+    return null;
+  }
+  const key = match[1].toLowerCase();
+  if (NON_MATRIX_ARRAY_KEYS.has(key)) {
+    return null;
+  }
+  const items = match[2].split(",").map((s) => s.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean);
+  return { key, items };
+}
+function getIndent(line) {
+  const match = line.match(/^(\s*)/);
+  return match ? match[1].length : 0;
+}
+function collectMatrixDimensions(lines) {
+  const dims = /* @__PURE__ */ new Map();
+  let matrixIndent = null;
+  let currentDimKey = null;
+  let currentDimIndent = -1;
+  for (const entry of lines) {
+    const code = stripYamlComment(entry.content);
+    const trimmed = code.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const indent = getIndent(code);
+    if (/^matrix\s*:\s*$/i.test(trimmed)) {
+      matrixIndent = indent;
+      currentDimKey = null;
+      currentDimIndent = -1;
+      continue;
+    }
+    if (matrixIndent !== null && indent <= matrixIndent) {
+      matrixIndent = null;
+      currentDimKey = null;
+      currentDimIndent = -1;
+      continue;
+    }
+    if (matrixIndent === null) {
+      continue;
+    }
+    const inline = parseInlineArray(code);
+    if (inline && inline.items.length > 0) {
+      dims.set(inline.key, { count: inline.items.length, lineNumber: entry.lineNumber });
+      currentDimKey = null;
+      continue;
+    }
+    const keyHeader = trimmed.match(/^([a-zA-Z0-9_-]+)\s*:\s*$/);
+    if (keyHeader) {
+      const key = keyHeader[1].toLowerCase();
+      if (!NON_MATRIX_ARRAY_KEYS.has(key)) {
+        currentDimKey = key;
+        currentDimIndent = indent;
+        if (!dims.has(key)) {
+          dims.set(key, { count: 0, lineNumber: entry.lineNumber });
+        }
+      } else {
+        currentDimKey = null;
+      }
+      continue;
+    }
+    if (currentDimKey && indent >= currentDimIndent && /^-\s+\S+/.test(trimmed)) {
+      const existing = dims.get(currentDimKey) ?? { count: 0, lineNumber: entry.lineNumber };
+      existing.count += 1;
+      if (existing.lineNumber === void 0 && entry.lineNumber !== void 0) {
+        existing.lineNumber = entry.lineNumber;
+      }
+      dims.set(currentDimKey, existing);
+    }
+  }
+  for (const [k, v] of dims.entries()) {
+    if (v.count === 0) {
+      dims.delete(k);
+    }
+  }
+  return dims;
+}
+function scanWorkflowFile(file, options = {}) {
+  if (!isWorkflowFile(file.filename) || file.status === "removed" || !file.patch) {
+    return [];
+  }
+  const findings = [];
+  const runnerRates = options.runnerRates ?? {};
+  const linuxBaseline = resolveRunnerRate(["ubuntu-latest"], runnerRates).ratePerMinUsd || 8e-3;
+  const hunks = parsePatchHunks(file.patch);
+  const allAdded = [];
+  const allRemoved = [];
+  const allNewLines = [];
+  let firstHunkLine = 1;
+  for (const hunk of hunks) {
+    if (allNewLines.length === 0) {
+      firstHunkLine = hunk.firstNewLine;
+    }
+    allAdded.push(...hunk.added);
+    allRemoved.push(...hunk.removed);
+    allNewLines.push(...hunk.allNewLines);
+  }
+  for (const hunk of hunks) {
+    let removedMaxRate = 0;
+    let removedBestLabel = null;
+    const removedRunnerTokens = /* @__PURE__ */ new Set();
+    for (const removedLine of hunk.removed) {
+      const labels = extractRunsOnLabels(removedLine);
+      if (labels) {
+        const resolved = resolveRunnerRate(labels, runnerRates);
+        if (resolved.ratePerMinUsd > removedMaxRate) {
+          removedMaxRate = resolved.ratePerMinUsd;
+          removedBestLabel = resolved.label;
+        }
+      }
+      const cleanRemoved = stripYamlComment(removedLine);
+      for (const m of cleanRemoved.matchAll(EXPENSIVE_RUNNER_TOKEN_REGEX)) {
+        removedRunnerTokens.add(m[1].toLowerCase());
+      }
+    }
+    const reportedRunnerKeys = /* @__PURE__ */ new Set();
+    for (const addedLine of hunk.added) {
+      if (isLineIgnored(addedLine, hunk.allNewLines)) {
+        continue;
+      }
+      const code = stripYamlComment(addedLine.content).trim();
+      if (!code) {
+        continue;
+      }
+      const runsOnLabels = extractRunsOnLabels(addedLine.content);
+      if (runsOnLabels) {
+        const resolved = resolveRunnerRate(runsOnLabels, runnerRates);
+        if (resolved.ratePerMinUsd >= linuxBaseline * 2 && resolved.ratePerMinUsd > removedMaxRate) {
+          const multiplier = Math.round(resolved.ratePerMinUsd / linuxBaseline * 10) / 10;
+          const severity = resolved.ratePerMinUsd >= linuxBaseline * 4 ? "high" : "medium";
+          const message = removedBestLabel && removedMaxRate > 0 ? `Switched runner from "${removedBestLabel}" ($${removedMaxRate.toFixed(3)}/min) to "${resolved.label}" ($${resolved.ratePerMinUsd.toFixed(3)}/min, ${Math.round(resolved.ratePerMinUsd / removedMaxRate * 10) / 10}x per-minute cost).` : `Added expensive runner "${resolved.label}" ($${resolved.ratePerMinUsd.toFixed(3)}/min, ${multiplier}x standard Linux rate).`;
+          findings.push({
+            ruleId: "workflow-expensive-runner",
+            severity,
+            file: file.filename,
+            line: addedLine.lineNumber,
+            message,
+            suggestion: "Keep PR checks on standard Linux runners (ubuntu-latest) and reserve macOS / large runners for release, nightly, or platform-specific jobs.",
+            snippet: addedLine.content.trim().slice(0, 120)
+          });
+          reportedRunnerKeys.add(`${addedLine.lineNumber}:${resolved.label}`);
+        }
+        continue;
+      }
+      const looksLikeMatrixRunner = /^(?:os|runner|runners|platform)\s*:/i.test(code) || /^-\s*['"]?(?:macos-|windows-|ubuntu-[\w.-]+-\d+-cores?)/i.test(code);
+      if (looksLikeMatrixRunner) {
+        for (const m of code.matchAll(EXPENSIVE_RUNNER_TOKEN_REGEX)) {
+          const token = m[1].toLowerCase();
+          if (removedRunnerTokens.has(token)) {
+            continue;
+          }
+          const resolved = resolveRunnerRate([token], runnerRates);
+          if (resolved.ratePerMinUsd < linuxBaseline * 2) {
+            continue;
+          }
+          const key = `${addedLine.lineNumber}:${resolved.label}`;
+          if (reportedRunnerKeys.has(key)) {
+            continue;
+          }
+          reportedRunnerKeys.add(key);
+          const multiplier = Math.round(resolved.ratePerMinUsd / linuxBaseline * 10) / 10;
+          const severity = resolved.ratePerMinUsd >= linuxBaseline * 4 ? "high" : "medium";
+          findings.push({
+            ruleId: "workflow-expensive-runner",
+            severity,
+            file: file.filename,
+            line: addedLine.lineNumber,
+            message: `Added expensive matrix runner "${resolved.label}" ($${resolved.ratePerMinUsd.toFixed(3)}/min, ${multiplier}x standard Linux rate).`,
+            suggestion: "Limit macOS / high-core matrix entries to main-branch or scheduled runs so every PR push does not multiply compute bills.",
+            snippet: addedLine.content.trim().slice(0, 120)
+          });
+        }
+      }
+    }
+  }
+  const hasMatrixContext = allNewLines.some((l) => /^\s*matrix\s*:/i.test(stripYamlComment(l.content))) || allRemoved.some((l) => /^\s*matrix\s*:/i.test(stripYamlComment(l)));
+  if (hasMatrixContext) {
+    const newDims = collectMatrixDimensions(allNewLines);
+    const oldCombined = hunks.flatMap((h) => h.allOldLines.map((content) => ({ content })));
+    const oldDims = collectMatrixDimensions(oldCombined);
+    let matrixReported = false;
+    if (newDims.size > 0) {
+      let newProduct = 1;
+      let oldProduct = 1;
+      let hasOldMatrix = false;
+      const summaryParts = [];
+      let reportLine = firstHunkLine;
+      for (const [key, info2] of newDims.entries()) {
+        newProduct *= info2.count;
+        summaryParts.push(`${key}: ${info2.count}`);
+        if (info2.lineNumber !== void 0) {
+          reportLine = info2.lineNumber;
+        }
+        const prev = oldDims.get(key);
+        if (prev && prev.count > 0) {
+          oldProduct *= prev.count;
+          hasOldMatrix = true;
+        }
+      }
+      const matrixAnchorLine = allAdded.find(
+        (l) => /^\s*(?:matrix|[a-zA-Z0-9_-]+)\s*:/i.test(stripYamlComment(l.content))
+      );
+      if (matrixAnchorLine) {
+        reportLine = matrixAnchorLine.lineNumber;
+      }
+      const anchorObj = allNewLines.find((l) => l.lineNumber === reportLine);
+      const ignored = anchorObj ? isLineIgnored(anchorObj, allNewLines) : false;
+      if (!ignored && newProduct >= 6 && (!hasOldMatrix || newProduct > oldProduct)) {
+        const growthDesc = hasOldMatrix ? `from ${oldProduct} to ${newProduct} combinations` : `to ${newProduct} combinations`;
+        findings.push({
+          ruleId: "workflow-matrix-expansion",
+          severity: newProduct >= 8 ? "high" : "medium",
+          file: file.filename,
+          line: reportLine,
+          message: `Workflow matrix expands ${growthDesc} (${summaryParts.join(" x ")}), multiplying CI job runs per PR.`,
+          suggestion: "Keep PR matrices minimal (e.g., primary LTS version) and run full version/OS matrices on main pushes or nightly schedules."
+        });
+        matrixReported = true;
+      }
+    }
+    if (!matrixReported) {
+      for (const hunk of hunks) {
+        const removedArrays = /* @__PURE__ */ new Map();
+        for (const r of hunk.removed) {
+          const parsed = parseInlineArray(r);
+          if (parsed) {
+            removedArrays.set(parsed.key, parsed.items.length);
+          }
+        }
+        for (const addedLine of hunk.added) {
+          if (isLineIgnored(addedLine, hunk.allNewLines)) {
+            continue;
+          }
+          const parsed = parseInlineArray(addedLine.content);
+          if (!parsed) {
+            continue;
+          }
+          const prevCount = removedArrays.get(parsed.key) ?? 0;
+          const delta = parsed.items.length - prevCount;
+          if (prevCount > 0 && delta >= 2 && parsed.items.length >= 3 || prevCount === 0 && parsed.items.length >= 4) {
+            findings.push({
+              ruleId: "workflow-matrix-expansion",
+              severity: parsed.items.length >= 6 || delta >= 4 ? "high" : "medium",
+              file: file.filename,
+              line: addedLine.lineNumber,
+              message: prevCount > 0 ? `Matrix dimension "${parsed.key}" grew from ${prevCount} to ${parsed.items.length} entries (+${delta} multiplied jobs).` : `Added matrix dimension "${parsed.key}" with ${parsed.items.length} entries, multiplying CI job count.`,
+              suggestion: "Trim PR matrix entries or restrict the full matrix to push-to-main / scheduled runs.",
+              snippet: addedLine.content.trim().slice(0, 120)
+            });
+          }
+        }
+      }
+    }
+  }
+  const removedConcurrencyBlock = allRemoved.some(
+    (l) => /^\s*concurrency\s*:/i.test(stripYamlComment(l))
+  );
+  const addedConcurrencyBlock = allAdded.some(
+    (l) => /^\s*concurrency\s*:/i.test(stripYamlComment(l.content))
+  );
+  const removedCancelInProgress = allRemoved.some(
+    (l) => /^\s*cancel-in-progress\s*:\s*true\b/i.test(stripYamlComment(l))
+  );
+  const addedCancelInProgressTrue = allAdded.some(
+    (l) => /^\s*cancel-in-progress\s*:\s*true\b/i.test(stripYamlComment(l.content))
+  );
+  const disabledCancelInProgress = allAdded.find(
+    (l) => /^\s*cancel-in-progress\s*:\s*false\b/i.test(stripYamlComment(l.content))
+  );
+  if (removedConcurrencyBlock && !addedConcurrencyBlock || removedCancelInProgress && !addedCancelInProgressTrue || disabledCancelInProgress && !isLineIgnored(disabledCancelInProgress, allNewLines)) {
+    const targetLine = disabledCancelInProgress?.lineNumber ?? firstHunkLine;
+    const anchor = allNewLines.find((l) => l.lineNumber === targetLine);
+    if (!anchor || !isLineIgnored(anchor, allNewLines)) {
+      findings.push({
+        ruleId: "workflow-removed-concurrency",
+        severity: "medium",
+        file: file.filename,
+        line: targetLine,
+        message: disabledCancelInProgress ? "Disabled `concurrency.cancel-in-progress` in workflow." : "Removed `concurrency` / `cancel-in-progress: true` from workflow.",
+        suggestion: "Keep `concurrency` with `cancel-in-progress: true` on PR workflows so rapid pushes automatically cancel superseded CI runs."
+      });
+    }
+  }
+  const removedCacheAction = allRemoved.some(
+    (l) => EXPLICIT_CACHE_ACTION_REGEX.test(stripYamlComment(l))
+  );
+  const removedCacheInput = allRemoved.some(
+    (l) => CACHE_INPUT_REGEX.test(stripYamlComment(l))
+  );
+  const addedAnyCache = allAdded.some((l) => {
+    const code = stripYamlComment(l.content);
+    return EXPLICIT_CACHE_ACTION_REGEX.test(code) || CACHE_INPUT_REGEX.test(code) || CACHE_ACTION_REGEX.test(code) && /cache/i.test(code);
+  });
+  if ((removedCacheAction || removedCacheInput) && !addedAnyCache) {
+    const anchor = allNewLines.find((l) => l.lineNumber === firstHunkLine);
+    if (!anchor || !isLineIgnored(anchor, allNewLines)) {
+      findings.push({
+        ruleId: "workflow-removed-cache",
+        severity: "medium",
+        file: file.filename,
+        line: firstHunkLine,
+        message: "Removed dependency caching (`actions/cache` or `setup-*` cache input) from workflow.",
+        suggestion: "Restore dependency caching so every CI run does not reinstall packages from scratch and inflate billed minutes."
+      });
+    }
+  }
+  return findings;
+}
+
+// src/bloatScanner.ts
 var TEST_FILE_PATTERNS = [
   /(^|\/)(__tests__|tests?|specs?|e2e|integration)(\/|$)/i,
   /\.(test|spec)\.[cm]?[jt]sx?$/i,
@@ -31516,8 +31997,8 @@ var NON_SOURCE_EXTENSIONS = /* @__PURE__ */ new Set([
   ".csv"
 ]);
 var HASH_COMMENT_EXTENSIONS = /* @__PURE__ */ new Set([".py", ".rb", ".sh", ".bash", ".zsh", ".pl", ".r"]);
-var INLINE_IGNORE_REGEX = /ci-bloat-guard-ignore(?!-next-line)\b/i;
-var NEXT_LINE_IGNORE_REGEX = /ci-bloat-guard-ignore-next-line\b/i;
+var INLINE_IGNORE_REGEX2 = /ci-bloat-guard-ignore(?!-next-line)\b/i;
+var NEXT_LINE_IGNORE_REGEX2 = /ci-bloat-guard-ignore-next-line\b/i;
 var SLEEP_PATTERNS = [
   { regex: /\btime\.sleep\s*\(/, label: "time.sleep()" },
   { regex: /\basyncio\.sleep\s*\(/, label: "asyncio.sleep()" },
@@ -31762,22 +32243,33 @@ function isCommentLine(content) {
 function normalizeTestBody(lines) {
   return lines.map((line) => line.trim()).filter((line) => line.length > 0 && !isCommentLine(line)).join("\n").replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "<STR>").replace(/\b\d+(?:\.\d+)?\b/g, "<NUM>").replace(/\s+/g, " ").trim();
 }
-function extractAddedTestBlocks(addedLines) {
+var ASSERTION_PATTERN = /\b(?:expect|assert\w*|should|rejects|resolves|toThrow|toBe\w*|toEqual|toStrictEqual|toContain\w*|toMatch\w*|toHave\w*|fail|verify)\s*[(.!]|(?:\b(?:t|require|assert|Assertions|Assert|pytest|unittest)\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow|raises|warns|approx|[A-Z]\w+))|\bassert\b|\bassert_(?:eq|ne)!/;
+var SMOKE_TEST_NAME_HINT = /\b(smoke|does not throw|doesn't throw|renders without crashing)\b/i;
+function extractAddedTestBlocks(addedLines, codeOnlyLines) {
   const blocks = [];
   const testHeaderRegex = /^\s*(?:(?:it|test)(?:\.(?:only|skip|concurrent))?\s*\(\s*['"`]([^'"`]+)['"`]|def\s+(test_[a-zA-Z0-9_]+)\s*\(|func\s+(Test[a-zA-Z0-9_]+)\s*\()/;
   let current = null;
   let lastLineNumber = -1;
-  for (const entry of addedLines) {
+  for (let idx = 0; idx < addedLines.length; idx += 1) {
+    const entry = addedLines[idx];
+    const codeOnly = codeOnlyLines[idx] ?? "";
+    const prevEntry = idx > 0 ? addedLines[idx - 1] : null;
     const isContiguous = lastLineNumber === -1 || entry.lineNumber === lastLineNumber + 1;
     const match = entry.content.match(testHeaderRegex);
     if (match) {
       if (current && current.bodyLines.length >= 4) {
         blocks.push(current);
       }
+      const headerIgnored = INLINE_IGNORE_REGEX2.test(entry.content) || Boolean(
+        prevEntry && prevEntry.lineNumber === entry.lineNumber - 1 && NEXT_LINE_IGNORE_REGEX2.test(prevEntry.content)
+      );
       current = {
         name: match[1] || match[2] || match[3] || "unnamed-test",
         startLine: entry.lineNumber,
-        bodyLines: []
+        bodyLines: [],
+        codeLines: [],
+        ignored: headerIgnored,
+        isJsStyle: Boolean(match[1])
       };
     } else if (current) {
       if (!isContiguous) {
@@ -31786,7 +32278,11 @@ function extractAddedTestBlocks(addedLines) {
         }
         current = null;
       } else {
+        if (INLINE_IGNORE_REGEX2.test(entry.content)) {
+          current.ignored = true;
+        }
         current.bodyLines.push(entry.content);
+        current.codeLines.push(codeOnly);
       }
     }
     lastLineNumber = entry.lineNumber;
@@ -31797,12 +32293,25 @@ function extractAddedTestBlocks(addedLines) {
   return blocks;
 }
 function scanPullRequestDiff(files, options) {
+  const enableTestScan = options.enableTestScan !== false;
+  const enableWorkflowScan = options.enableWorkflowScan !== false;
   const findings = [];
   let testFilesChanged = 0;
   let addedTestLines = 0;
   let addedSourceLines = 0;
   const duplicateBodyMap = /* @__PURE__ */ new Map();
   for (const file of files) {
+    if (enableWorkflowScan && isWorkflowFile(file.filename)) {
+      findings.push(
+        ...scanWorkflowFile(file, {
+          runnerRates: options.runnerRates
+        })
+      );
+      continue;
+    }
+    if (!enableTestScan) {
+      continue;
+    }
     const isFixture = isFixtureOrSnapshotFile(file.filename);
     const isTest = !isFixture && isTestFile(file.filename);
     if (isTest) {
@@ -31846,10 +32355,10 @@ function scanPullRequestDiff(files, options) {
       const entry = addedLines[idx];
       const codeOnly = codeOnlyLines[idx] ?? "";
       const prevEntry = idx > 0 ? addedLines[idx - 1] : null;
-      if (INLINE_IGNORE_REGEX.test(entry.content)) {
+      if (INLINE_IGNORE_REGEX2.test(entry.content)) {
         continue;
       }
-      if (prevEntry && prevEntry.lineNumber === entry.lineNumber - 1 && NEXT_LINE_IGNORE_REGEX.test(prevEntry.content)) {
+      if (prevEntry && prevEntry.lineNumber === entry.lineNumber - 1 && NEXT_LINE_IGNORE_REGEX2.test(prevEntry.content)) {
         continue;
       }
       if (codeOnly.trim().length === 0) {
@@ -31899,15 +32408,29 @@ function scanPullRequestDiff(files, options) {
         }
       }
     }
-    const blocks = extractAddedTestBlocks(addedLines);
+    const blocks = extractAddedTestBlocks(addedLines, codeOnlyLines);
     for (const block of blocks) {
       const signature = normalizeTestBody(block.bodyLines);
-      if (signature.length < 40) {
-        continue;
+      if (signature.length >= 40) {
+        const list = duplicateBodyMap.get(signature) ?? [];
+        list.push({ file: file.filename, name: block.name, line: block.startLine });
+        duplicateBodyMap.set(signature, list);
       }
-      const list = duplicateBodyMap.get(signature) ?? [];
-      list.push({ file: file.filename, name: block.name, line: block.startLine });
-      duplicateBodyMap.set(signature, list);
+      if (!block.ignored && !SMOKE_TEST_NAME_HINT.test(block.name)) {
+        const nonEmptyCodeLines = block.codeLines.map((l) => l.trim()).filter((l) => l.length > 0 && !/^[}\]);,]+$/.test(l));
+        const looksClosed = !block.isJsStyle || block.bodyLines.some((l) => /^\s*\}\s*\)\s*;?\s*$/.test(l));
+        const joinedCode = block.codeLines.join("\n");
+        if (looksClosed && nonEmptyCodeLines.length >= 3 && !ASSERTION_PATTERN.test(joinedCode)) {
+          findings.push({
+            ruleId: "assertionless-test",
+            severity: "medium",
+            file: file.filename,
+            line: block.startLine,
+            message: `Added test "${block.name}" (${nonEmptyCodeLines.length} statements) has no obvious assertions.`,
+            suggestion: "Add explicit assertions (e.g., expect/assert) or remove no-op AI-generated tests that inflate CI time without catching regressions."
+          });
+        }
+      }
     }
   }
   for (const occurrences of duplicateBodyMap.values()) {
@@ -32024,6 +32547,7 @@ function severityBadge(severity) {
 function renderMarkdownReport(report) {
   const lines = [STICKY_COMMENT_MARKER];
   const highFindings = report.bloat?.findings.filter((f) => f.severity === "high").length ?? 0;
+  const mediumFindings = report.bloat?.findings.filter((f) => f.severity === "medium").length ?? 0;
   const totalFindings = report.bloat?.findings.length ?? 0;
   const failedTests = report.tests?.failedTests ?? 0;
   let statusBadge = "\u2705 Healthy";
@@ -32031,7 +32555,7 @@ function renderMarkdownReport(report) {
     statusBadge = "\u{1F6A8} Budget Gate Exceeded";
   } else if (failedTests > 0) {
     statusBadge = "\u274C Test Failures Detected";
-  } else if (highFindings > 0 || (report.tests?.slowTestsCount ?? 0) > 0) {
+  } else if (highFindings > 0 || mediumFindings > 0 || (report.tests?.slowTestsCount ?? 0) > 0) {
     statusBadge = "\u26A0\uFE0F Bloat / Slowness Warnings";
   }
   lines.push(`## \u{1F6E1}\uFE0F CI Bloat Guard \u2014 ${statusBadge}`);
@@ -32093,8 +32617,12 @@ function renderMarkdownReport(report) {
   }
   if (report.bloat) {
     const ratioStr = report.bloat.testToSourceRatio !== null ? `test/src ratio: ${report.bloat.testToSourceRatio}x` : `${report.bloat.addedTestLines} test lines added`;
+    const workflowFindings = report.bloat.findings.filter(
+      (f) => f.ruleId.startsWith("workflow-")
+    ).length;
+    const workflowContext = workflowFindings > 0 ? `, ${workflowFindings} workflow cost risk(s)` : "";
     kpiRows.push(
-      `| **AI Test Bloat Scan** | \`${totalFindings} findings\` (${highFindings} high) | ${report.bloat.testFilesChanged} test file(s) changed, ${ratioStr} |`
+      `| **Test & Workflow Bloat Scan** | \`${totalFindings} findings\` (${highFindings} high) | ${report.bloat.testFilesChanged} test file(s) changed, ${ratioStr}${workflowContext} |`
     );
   }
   if (kpiRows.length > 0) {
@@ -32144,7 +32672,7 @@ function renderMarkdownReport(report) {
   }
   if (report.bloat) {
     if (report.bloat.findings.length > 0) {
-      lines.push("### \u{1F50D} Test Bloat & Anti-Pattern Findings");
+      lines.push("### \u{1F50D} Test & Workflow Bloat Findings");
       lines.push("");
       lines.push("| Severity | Rule | Location | Details & Recommendation |");
       lines.push("| :--- | :--- | :--- | :--- |");
@@ -32156,10 +32684,10 @@ function renderMarkdownReport(report) {
       }
       lines.push("");
     } else {
-      lines.push("### \u{1F50D} Test Bloat & Anti-Pattern Findings");
+      lines.push("### \u{1F50D} Test & Workflow Bloat Findings");
       lines.push("");
       lines.push(
-        `No test bloat anti-patterns detected across ${report.bloat.filesScanned} changed file(s).`
+        `No test or workflow bloat anti-patterns detected across ${report.bloat.filesScanned} changed file(s).`
       );
       lines.push("");
     }
@@ -32204,6 +32732,7 @@ function readConfigFromInputs() {
     slowTestThresholdMs: Math.max(1, parseNumberInput("slow-test-threshold-ms", 2e3)),
     topSlowTests: Math.max(1, Math.floor(parseNumberInput("top-slow-tests", 10))),
     enableBloatScan: parseBooleanInput("enable-bloat-scan", true),
+    enableWorkflowScan: parseBooleanInput("enable-workflow-scan", true),
     maxFixtureKb: Math.max(1, parseNumberInput("max-fixture-kb", 100)),
     maxTestToSrcRatio: Math.max(1, parseNumberInput("max-test-to-src-ratio", 5)),
     minTestLinesForRatio: Math.max(1, Math.floor(parseNumberInput("min-test-lines-for-ratio", 150))),
@@ -32437,14 +32966,17 @@ async function run() {
       ciResult.notes.push(zeroMatchMsg);
     }
     let bloatResult = null;
-    if (config.enableBloatScan && octokit && prNumber) {
+    if ((config.enableBloatScan || config.enableWorkflowScan) && octokit && prNumber) {
       try {
         const diffFiles = await fetchPrDiffFiles(octokit, owner, repo, prNumber);
         bloatResult = scanPullRequestDiff(diffFiles, {
           maxFixtureKb: config.maxFixtureKb,
           maxTestToSrcRatio: config.maxTestToSrcRatio,
           minTestLinesForRatio: config.minTestLinesForRatio,
-          cwd: process.cwd()
+          cwd: process.cwd(),
+          enableTestScan: config.enableBloatScan,
+          enableWorkflowScan: config.enableWorkflowScan,
+          runnerRates: config.runnerRates
         });
         emitBloatAnnotations(bloatResult.findings);
       } catch (err) {

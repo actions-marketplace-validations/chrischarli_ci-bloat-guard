@@ -51,6 +51,7 @@ export function readConfigFromInputs(): GuardConfig {
     slowTestThresholdMs: Math.max(1, parseNumberInput('slow-test-threshold-ms', 2000)),
     topSlowTests: Math.max(1, Math.floor(parseNumberInput('top-slow-tests', 10))),
     enableBloatScan: parseBooleanInput('enable-bloat-scan', true),
+    enableWorkflowScan: parseBooleanInput('enable-workflow-scan', true),
     maxFixtureKb: Math.max(1, parseNumberInput('max-fixture-kb', 100)),
     maxTestToSrcRatio: Math.max(1, parseNumberInput('max-test-to-src-ratio', 5)),
     minTestLinesForRatio: Math.max(1, Math.floor(parseNumberInput('min-test-lines-for-ratio', 150))),
@@ -382,7 +383,7 @@ export async function run(): Promise<void> {
     }
 
     let bloatResult = null;
-    if (config.enableBloatScan && octokit && prNumber) {
+    if ((config.enableBloatScan || config.enableWorkflowScan) && octokit && prNumber) {
       try {
         const diffFiles = await fetchPrDiffFiles(octokit, owner, repo, prNumber);
         bloatResult = scanPullRequestDiff(diffFiles, {
@@ -390,6 +391,9 @@ export async function run(): Promise<void> {
           maxTestToSrcRatio: config.maxTestToSrcRatio,
           minTestLinesForRatio: config.minTestLinesForRatio,
           cwd: process.cwd(),
+          enableTestScan: config.enableBloatScan,
+          enableWorkflowScan: config.enableWorkflowScan,
+          runnerRates: config.runnerRates,
         });
         emitBloatAnnotations(bloatResult.findings);
       } catch (err) {

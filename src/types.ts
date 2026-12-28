@@ -7,7 +7,12 @@ export type BloatRuleId =
   | 'unmocked-network'
   | 'oversized-fixture'
   | 'duplicate-test-block'
-  | 'test-to-source-ratio';
+  | 'test-to-source-ratio'
+  | 'assertionless-test'
+  | 'workflow-expensive-runner'
+  | 'workflow-matrix-expansion'
+  | 'workflow-removed-concurrency'
+  | 'workflow-removed-cache';
 
 export interface GuardConfig {
   githubToken: string;
@@ -19,6 +24,7 @@ export interface GuardConfig {
   slowTestThresholdMs: number;
   topSlowTests: number;
   enableBloatScan: boolean;
+  enableWorkflowScan: boolean;
   maxFixtureKb: number;
   maxTestToSrcRatio: number;
   minTestLinesForRatio: number;

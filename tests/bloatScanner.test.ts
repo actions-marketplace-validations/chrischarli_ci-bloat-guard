@@ -294,3 +294,75 @@ describe('JavaScript regex literals', () => {
     expect(masked).toHaveLength(code.length);
   });
 });
+
+describe('assertionless tests and workflow integration', () => {
+  it('flags added test blocks that have no assertions while allowing real assertions and smoke tests', () => {
+    const files: PullRequestDiffFile[] = [
+      {
+        filename: 'tests/ai_fluff.test.ts',
+        status: 'added',
+        additions: 20,
+        deletions: 0,
+        patch: `@@ -0,0 +1,20 @@
++it("processes order without checking result", () => {
++  const cart = createCart();
++  cart.addItem("sku-1", 2);
++  const total = cart.checkout();
++  console.log(total);
++});
++it("smoke renders widget", () => {
++  const cart = createCart();
++  cart.addItem("sku-1", 1);
++  cart.checkout();
++});
++it("verifies order total", () => {
++  const cart = createCart();
++  cart.addItem("sku-1", 2);
++  const total = cart.checkout();
++  expect(total).toBe(20);
++});`,
+      },
+    ];
+
+    const result = scanPullRequestDiff(files, {
+      maxFixtureKb: 100,
+      maxTestToSrcRatio: 5,
+      minTestLinesForRatio: 150,
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].ruleId).toBe('assertionless-test');
+    expect(result.findings[0].severity).toBe('medium');
+    expect(result.findings[0].line).toBe(1);
+  });
+
+  it('scans workflow YAML diffs by default and allows disabling via enableWorkflowScan', () => {
+    const files: PullRequestDiffFile[] = [
+      {
+        filename: '.github/workflows/ci.yml',
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: `@@ -10,3 +10,3 @@
+   test:
+-    runs-on: ubuntu-latest
++    runs-on: macos-latest`,
+      },
+    ];
+
+    const enabled = scanPullRequestDiff(files, {
+      maxFixtureKb: 100,
+      maxTestToSrcRatio: 5,
+      minTestLinesForRatio: 150,
+    });
+    expect(enabled.findings.map((f) => f.ruleId)).toEqual(['workflow-expensive-runner']);
+
+    const disabled = scanPullRequestDiff(files, {
+      maxFixtureKb: 100,
+      maxTestToSrcRatio: 5,
+      minTestLinesForRatio: 150,
+      enableWorkflowScan: false,
+    });
+    expect(disabled.findings).toHaveLength(0);
+  });
+});

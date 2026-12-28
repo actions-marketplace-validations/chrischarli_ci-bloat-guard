@@ -56,6 +56,8 @@ export function renderMarkdownReport(report: GuardReport): string {
 
   const highFindings =
     report.bloat?.findings.filter((f) => f.severity === 'high').length ?? 0;
+  const mediumFindings =
+    report.bloat?.findings.filter((f) => f.severity === 'medium').length ?? 0;
   const totalFindings = report.bloat?.findings.length ?? 0;
   const failedTests = report.tests?.failedTests ?? 0;
 
@@ -64,7 +66,11 @@ export function renderMarkdownReport(report: GuardReport): string {
     statusBadge = '🚨 Budget Gate Exceeded';
   } else if (failedTests > 0) {
     statusBadge = '❌ Test Failures Detected';
-  } else if (highFindings > 0 || (report.tests?.slowTestsCount ?? 0) > 0) {
+  } else if (
+    highFindings > 0 ||
+    mediumFindings > 0 ||
+    (report.tests?.slowTestsCount ?? 0) > 0
+  ) {
     statusBadge = '⚠️ Bloat / Slowness Warnings';
   }
 
@@ -164,8 +170,13 @@ export function renderMarkdownReport(report: GuardReport): string {
       report.bloat.testToSourceRatio !== null
         ? `test/src ratio: ${report.bloat.testToSourceRatio}x`
         : `${report.bloat.addedTestLines} test lines added`;
+    const workflowFindings = report.bloat.findings.filter((f) =>
+      f.ruleId.startsWith('workflow-')
+    ).length;
+    const workflowContext =
+      workflowFindings > 0 ? `, ${workflowFindings} workflow cost risk(s)` : '';
     kpiRows.push(
-      `| **AI Test Bloat Scan** | \`${totalFindings} findings\` (${highFindings} high) | ${report.bloat.testFilesChanged} test file(s) changed, ${ratioStr} |`
+      `| **Test & Workflow Bloat Scan** | \`${totalFindings} findings\` (${highFindings} high) | ${report.bloat.testFilesChanged} test file(s) changed, ${ratioStr}${workflowContext} |`
     );
   }
 
@@ -222,10 +233,10 @@ export function renderMarkdownReport(report: GuardReport): string {
     lines.push('');
   }
 
-  // AI Test Bloat Findings
+  // Test & Workflow Bloat Findings
   if (report.bloat) {
     if (report.bloat.findings.length > 0) {
-      lines.push('### 🔍 Test Bloat & Anti-Pattern Findings');
+      lines.push('### 🔍 Test & Workflow Bloat Findings');
       lines.push('');
       lines.push('| Severity | Rule | Location | Details & Recommendation |');
       lines.push('| :--- | :--- | :--- | :--- |');
@@ -237,10 +248,10 @@ export function renderMarkdownReport(report: GuardReport): string {
       }
       lines.push('');
     } else {
-      lines.push('### 🔍 Test Bloat & Anti-Pattern Findings');
+      lines.push('### 🔍 Test & Workflow Bloat Findings');
       lines.push('');
       lines.push(
-        `No test bloat anti-patterns detected across ${report.bloat.filesScanned} changed file(s).`
+        `No test or workflow bloat anti-patterns detected across ${report.bloat.filesScanned} changed file(s).`
       );
       lines.push('');
     }

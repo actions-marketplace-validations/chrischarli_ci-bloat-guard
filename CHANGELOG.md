@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- **Workflow YAML cost-spike static guard (#32)**: Automatically scans PR edits to `.github/workflows/*.{yml,yaml}` (`enable-workflow-scan: true` by default; CLI `--no-workflow-scan`) to flag:
+  - `workflow-expensive-runner`: Runner switches/additions to higher-cost tiers (`macos-*` 10×, `ubuntu-*-8-cores` 4×+, `windows-*` 2×) while ignoring same-tier version bumps (e.g., `macos-14` → `macos-15`).
+  - `workflow-matrix-expansion`: Sharp `strategy.matrix` combination growth multiplying CI jobs per PR.
+  - `workflow-removed-concurrency`: Removing `concurrency` or disabling `cancel-in-progress: true`.
+  - `workflow-removed-cache`: Removing `actions/cache` or `setup-*` cache inputs without a replacement.
+- **Assertionless AI test detection (`assertionless-test`, #32)**: Flags newly added multi-statement test blocks that contain no obvious assertions (`expect`, `assert`, `pytest.raises`, `t.Error`, `assert_eq!`, etc.) while skipping explicit smoke tests and ignore directives.
+- **Monthly CI cost projection (#23, closes #5)**: Added `enable-monthly-projection`, `monthly-runs-estimate`, `projection-window-days`, and `monthly-cost-delta-usd` output to project monthly compute spend deltas from recent 7–30 day workflow run cadence (with a conservative `<7d` floor and zero extra API calls when disabled).
+- **CTRF JSON & Rust libtest JSONL parsers (#29, closes #24)**: Added native parsing for Common Test Report Format (CTRF) JSON and `cargo test --format json` JSONL streams alongside JUnit XML, Jest/Vitest JSON, Go JSONL, and Playwright JSON (thanks to [@GlidedWizard](https://github.com/GlidedWizard)).
+- **Public `npmjs.org` distribution & showcase docs**: Added `npx ci-bloat-guard` quickstart docs, npm badges, and a high-impact PR comment preview (`docs/pr-comment-caught-bloat.png`).
+
+### Security & Maintenance
+- **Security dependency update (#31)**: Upgraded `fast-xml-parser` to `5.12.2` and rebuilt `dist/` bundles (`npm audit`: 0 vulnerabilities).
+- **Contributing guide update**: Documented Node.js 22+ / 24 LTS local development requirement matching `vitest@5` and GitHub Actions `node24`.
+
 ## [0.2.3] - 2026-12-25
 
 ### Added

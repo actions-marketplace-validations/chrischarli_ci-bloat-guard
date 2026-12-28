@@ -1,0 +1,8 @@
+{"type":"suite","event":"started","test_count":3}
+{"type":"test","event":"started","name":"cache::miss"}
+{"type":"test","event":"failed","name":"cache::miss","exec_time":0.6015}
+{"type":"test","event":"started","name":"cache::hit"}
+{"type":"test","event":"ok","name":"cache::hit","exec_time":0.123}
+{"type":"test","event":"started","name":"disabled"}
+{"type":"test","event":"ignored","name":"disabled"}
+{"type":"suite","event":"failed","passed":1,"failed":1,"ignored":1,"filtered_out":0,"measured":0,"exec_time":0.75}

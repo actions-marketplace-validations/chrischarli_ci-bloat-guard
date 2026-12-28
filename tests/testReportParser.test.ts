@@ -216,4 +216,28 @@ describe('native JSON reporters', () => {
       ],
     });
   });
+
+  it('reads CTRF durations, suite hierarchy, file paths and all five outcomes', () => {
+    expect(parse('ctrf.json')).toMatchObject({
+      totalTests: 5, totalDurationMs: 1101, failedTests: 1, skippedTests: 3,
+      slowTestsCount: 1, slowestTests: [
+        { name: 'cache miss', file: 'src/cache.test.ts', suite: 'api', status: 'failed', durationMs: 651 },
+        { name: 'cache hit', file: 'src/cache.test.ts', suite: 'api > cache', status: 'passed', durationMs: 450 },
+        { name: 'slow backend', status: 'skipped' },
+        { name: 'pending backend', status: 'skipped' },
+        { name: 'inconclusive', status: 'skipped' },
+      ],
+    });
+  });
+
+  it('reads terminal Rust libtest cases, not started events or suite timings', () => {
+    expect(parse('libtest.jsonl')).toMatchObject({
+      totalTests: 3, totalDurationMs: 725, failedTests: 1, skippedTests: 1,
+      slowTestsCount: 1, slowestTests: [
+        { name: 'cache::miss', status: 'failed', durationMs: 602 },
+        { name: 'cache::hit', status: 'passed', durationMs: 123 },
+        { name: 'disabled', status: 'skipped', durationMs: 0 },
+      ],
+    });
+  });
 });

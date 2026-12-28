@@ -5,7 +5,7 @@ Thank you for considering contributing to **ci-bloat-guard**!
 ## Development Setup
 
 Requirements:
-- Node.js 20+
+- Node.js 22+ (Node.js 24 LTS recommended — matches the GitHub Actions `node24` runtime and `vitest@5`)
 - npm 10+
 
 ```bash
