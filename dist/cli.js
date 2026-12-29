@@ -33,6 +33,77 @@ var import_node_path3 = require("node:path");
 var import_node_fs = require("node:fs");
 var import_node_path = require("node:path");
 
+// src/pathGlobs.ts
+function expandBraces(pattern) {
+  const start = pattern.indexOf("{");
+  if (start === -1) {
+    return [pattern];
+  }
+  let depth = 0;
+  let end = -1;
+  const options = [];
+  let optionStart = start + 1;
+  for (let i = start; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        options.push(pattern.slice(optionStart, i));
+        end = i;
+        break;
+      }
+    } else if (ch === "," && depth === 1) {
+      options.push(pattern.slice(optionStart, i));
+      optionStart = i + 1;
+    }
+  }
+  if (end === -1 || options.length === 0) {
+    return [pattern];
+  }
+  const prefix = pattern.slice(0, start);
+  const suffix = pattern.slice(end + 1);
+  const expanded = [];
+  for (const opt of options) {
+    for (const sub of expandBraces(`${prefix}${opt}${suffix}`)) {
+      expanded.push(sub);
+    }
+  }
+  return expanded;
+}
+function globToRegExp(pattern) {
+  const normalized = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+  let regexStr = "^";
+  let i = 0;
+  while (i < normalized.length) {
+    const ch = normalized[i];
+    if (ch === "*" && normalized[i + 1] === "*") {
+      if (normalized[i + 2] === "/") {
+        regexStr += "(?:.*/)?";
+        i += 3;
+      } else {
+        regexStr += ".*";
+        i += 2;
+      }
+    } else if (ch === "*") {
+      regexStr += "[^/]*";
+      i += 1;
+    } else if (ch === "?") {
+      regexStr += "[^/]";
+      i += 1;
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      regexStr += `\\${ch}`;
+      i += 1;
+    } else {
+      regexStr += ch;
+      i += 1;
+    }
+  }
+  regexStr += "$";
+  return new RegExp(regexStr);
+}
+
 // src/pricing.ts
 var DEFAULT_RUNNER_RATES_USD = {
   "ubuntu-latest": 8e-3,
@@ -552,6 +623,18 @@ function scanWorkflowFile(file, options = {}) {
 }
 
 // src/bloatScanner.ts
+var KNOWN_RULES = {
+  "hardcoded-sleep": true,
+  "unmocked-network": true,
+  "oversized-fixture": true,
+  "duplicate-test-block": true,
+  "test-to-source-ratio": true,
+  "assertionless-test": true,
+  "workflow-expensive-runner": true,
+  "workflow-matrix-expansion": true,
+  "workflow-removed-concurrency": true,
+  "workflow-removed-cache": true
+};
 var TEST_FILE_PATTERNS = [
   /(^|\/)(__tests__|tests?|specs?|e2e|integration)(\/|$)/i,
   /\.(test|spec)\.[cm]?[jt]sx?$/i,
@@ -594,17 +677,18 @@ var HASH_COMMENT_EXTENSIONS = /* @__PURE__ */ new Set([".py", ".rb", ".sh", ".ba
 var INLINE_IGNORE_REGEX2 = /ci-bloat-guard-ignore(?!-next-line)\b/i;
 var NEXT_LINE_IGNORE_REGEX2 = /ci-bloat-guard-ignore-next-line\b/i;
 var SLEEP_PATTERNS = [
-  { regex: /\btime\.sleep\s*\(/, label: "time.sleep()" },
-  { regex: /\basyncio\.sleep\s*\(/, label: "asyncio.sleep()" },
-  { regex: /\bThread\.sleep\s*\(/, label: "Thread.sleep()" },
-  { regex: /\btime\.Sleep\s*\(/, label: "time.Sleep()" },
-  { regex: /\bpage\.waitForTimeout\s*\(/, label: "page.waitForTimeout()" },
-  { regex: /\bcy\.wait\s*\(\s*\d+\s*\)/, label: "cy.wait(<ms>)" },
+  { regex: /\btime\.sleep\s*\(([^)]*)\)/, label: "time.sleep()", argGroup: 1 },
+  { regex: /\basyncio\.sleep\s*\(([^)]*)\)/, label: "asyncio.sleep()", argGroup: 1 },
+  { regex: /\bThread\.sleep\s*\(([^)]*)\)/, label: "Thread.sleep()", argGroup: 1 },
+  { regex: /\btime\.Sleep\s*\(([^)]*)\)/, label: "time.Sleep()", argGroup: 1 },
+  { regex: /\bpage\.waitForTimeout\s*\(([^)]*)\)/, label: "page.waitForTimeout()", argGroup: 1 },
+  { regex: /\bcy\.wait\s*\(\s*(\d+)\s*\)/, label: "cy.wait(<ms>)", argGroup: 1 },
   {
     regex: /\bsetTimeout\s*\([\s\S]*,\s*(\d{3,})\s*\)/,
     label: "setTimeout(..., >=500ms)"
   }
 ];
+var ZERO_DELAY_LITERAL_REGEX = /^\s*0+(?:\.0+)?[lLfF]?\s*$/;
 var NETWORK_CALL_REGEX = /\b(?:fetch|axios\.(?:get|post|put|patch|delete|request)|requests\.(?:get|post|put|patch|delete|request)|httpx\.(?:get|post|put|patch|delete|request)|http\.(?:Get|Post|Head)|urllib\.request\.urlopen)\s*\(\s*[`'"]https?:\/\/([^`'"\s/]+)/g;
 var LOCAL_OR_MOCK_HOSTS = /* @__PURE__ */ new Set([
   "localhost",
@@ -616,9 +700,12 @@ var LOCAL_OR_MOCK_HOSTS = /* @__PURE__ */ new Set([
   "test.local"
 ]);
 var MOCK_CONTEXT_HINT = /\b(mock|stub|nock|msw|intercept|responses\.add|httpretty|wiremock|vi\.fn|jest\.fn|fake)\b/i;
-function isTestFile(filename) {
+function compilePathGlobs(patterns = []) {
+  return patterns.flatMap(expandBraces).map(globToRegExp);
+}
+function isTestFile(filename, customPatterns = []) {
   const normalized = filename.replace(/\\/g, "/");
-  return TEST_FILE_PATTERNS.some((p) => p.test(normalized));
+  return TEST_FILE_PATTERNS.some((p) => p.test(normalized)) || customPatterns.some((p) => p.test(normalized));
 }
 function isFixtureOrSnapshotFile(filename) {
   const normalized = filename.replace(/\\/g, "/");
@@ -688,6 +775,7 @@ function maskStringsAndComments(addedLines, filename) {
   const ext = (0, import_node_path.extname)(filename).toLowerCase();
   const usesRegexLiterals = /^\.[cm]?[jt]sx?$/.test(ext);
   const usesHashComment = HASH_COMMENT_EXTENSIONS.has(ext);
+  const usesJsx = ext === ".jsx" || ext === ".tsx";
   let inBlockComment = false;
   let inBacktick = false;
   let templateBraceStack = [];
@@ -768,6 +856,14 @@ function maskStringsAndComments(addedLines, filename) {
           i += 1;
         }
         continue;
+      }
+      if (usesJsx && ch === "<") {
+        const textNode = line.slice(i).match(/^<([A-Za-z][\w:.-]*)(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"{}<>]*"|'[^'{}<>]*'))?)*\s*>([^<>{}]+)<\/\1\s*>/);
+        if (textNode) {
+          i += textNode[0].length;
+          lastToken = i - 1;
+          continue;
+        }
       }
       if (usesHashComment && ch === "#") {
         break;
@@ -887,19 +983,32 @@ function extractAddedTestBlocks(addedLines, codeOnlyLines) {
   return blocks;
 }
 function scanPullRequestDiff(files, options) {
+  const customTestPatterns = compilePathGlobs(options.testFilePatterns);
   const enableTestScan = options.enableTestScan !== false;
   const enableWorkflowScan = options.enableWorkflowScan !== false;
   const findings = [];
+  const ignored = (options.ignorePaths ?? []).flatMap(expandBraces).map(globToRegExp);
+  const disabled = new Set(options.disabledRules ?? []);
+  for (const rule of disabled) {
+    if (!Object.hasOwn(KNOWN_RULES, rule)) {
+      (options.warn ?? console.warn)(`Unknown disabled rule ID: ${rule}`);
+    }
+  }
+  const enabled = (rule) => !disabled.has(rule);
+  let filesScanned = 0;
   let testFilesChanged = 0;
   let addedTestLines = 0;
   let addedSourceLines = 0;
   const duplicateBodyMap = /* @__PURE__ */ new Map();
   for (const file of files) {
+    const normalizedPath = file.filename.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (ignored.some((pattern) => pattern.test(normalizedPath))) continue;
+    filesScanned += 1;
     if (enableWorkflowScan && isWorkflowFile(file.filename)) {
       findings.push(
         ...scanWorkflowFile(file, {
           runnerRates: options.runnerRates
-        })
+        }).filter((finding) => enabled(finding.ruleId))
       );
       continue;
     }
@@ -907,14 +1016,14 @@ function scanPullRequestDiff(files, options) {
       continue;
     }
     const isFixture = isFixtureOrSnapshotFile(file.filename);
-    const isTest = !isFixture && isTestFile(file.filename);
+    const isTest = !isFixture && isTestFile(file.filename, customTestPatterns);
     if (isTest) {
       testFilesChanged += 1;
       addedTestLines += file.additions;
     } else if (!isFixture && isSourceCodeFile(file.filename)) {
       addedSourceLines += file.additions;
     }
-    if (isFixture && file.status !== "removed") {
+    if (enabled("oversized-fixture") && isFixture && file.status !== "removed") {
       let sizeBytes = file.sizeBytes ?? 0;
       if (sizeBytes === 0 && options.cwd) {
         const diskPath = (0, import_node_path.resolve)(options.cwd, file.filename);
@@ -958,9 +1067,12 @@ function scanPullRequestDiff(files, options) {
       if (codeOnly.trim().length === 0) {
         continue;
       }
-      for (const pattern of SLEEP_PATTERNS) {
+      for (const pattern of enabled("hardcoded-sleep") ? SLEEP_PATTERNS : []) {
         const match = codeOnly.match(pattern.regex);
         if (!match) {
+          continue;
+        }
+        if (pattern.argGroup !== void 0 && ZERO_DELAY_LITERAL_REGEX.test(match[pattern.argGroup] ?? "")) {
           continue;
         }
         if (pattern.label.startsWith("setTimeout")) {
@@ -980,7 +1092,7 @@ function scanPullRequestDiff(files, options) {
         });
         break;
       }
-      if (!MOCK_CONTEXT_HINT.test(codeOnly)) {
+      if (enabled("unmocked-network") && !MOCK_CONTEXT_HINT.test(codeOnly)) {
         for (const netMatch of entry.content.matchAll(NETWORK_CALL_REGEX)) {
           const matchIndex = netMatch.index ?? -1;
           if (matchIndex < 0 || codeOnly[matchIndex] === " ") {
@@ -1005,12 +1117,12 @@ function scanPullRequestDiff(files, options) {
     const blocks = extractAddedTestBlocks(addedLines, codeOnlyLines);
     for (const block of blocks) {
       const signature = normalizeTestBody(block.bodyLines);
-      if (signature.length >= 40) {
+      if (enabled("duplicate-test-block") && signature.length >= 40) {
         const list = duplicateBodyMap.get(signature) ?? [];
         list.push({ file: file.filename, name: block.name, line: block.startLine });
         duplicateBodyMap.set(signature, list);
       }
-      if (!block.ignored && !SMOKE_TEST_NAME_HINT.test(block.name)) {
+      if (enabled("assertionless-test") && !block.ignored && !SMOKE_TEST_NAME_HINT.test(block.name)) {
         const nonEmptyCodeLines = block.codeLines.map((l) => l.trim()).filter((l) => l.length > 0 && !/^[}\]);,]+$/.test(l));
         const looksClosed = !block.isJsStyle || block.bodyLines.some((l) => /^\s*\}\s*\)\s*;?\s*$/.test(l));
         const joinedCode = block.codeLines.join("\n");
@@ -1044,7 +1156,7 @@ function scanPullRequestDiff(files, options) {
   let testToSourceRatio = null;
   if (addedSourceLines > 0 && addedTestLines > 0) {
     testToSourceRatio = Math.round(addedTestLines / addedSourceLines * 10) / 10;
-    if (addedTestLines >= options.minTestLinesForRatio && testToSourceRatio > options.maxTestToSrcRatio) {
+    if (enabled("test-to-source-ratio") && addedTestLines >= options.minTestLinesForRatio && testToSourceRatio > options.maxTestToSrcRatio) {
       findings.push({
         ruleId: "test-to-source-ratio",
         severity: "low",
@@ -1055,7 +1167,7 @@ function scanPullRequestDiff(files, options) {
     }
   }
   return {
-    filesScanned: files.length,
+    filesScanned,
     testFilesChanged,
     addedTestLines,
     addedSourceLines,
@@ -5339,75 +5451,6 @@ function splitReportPaths(raw) {
   }
   return results;
 }
-function expandBraces(pattern) {
-  const start = pattern.indexOf("{");
-  if (start === -1) {
-    return [pattern];
-  }
-  let depth = 0;
-  let end = -1;
-  const options = [];
-  let optionStart = start + 1;
-  for (let i = start; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        options.push(pattern.slice(optionStart, i));
-        end = i;
-        break;
-      }
-    } else if (ch === "," && depth === 1) {
-      options.push(pattern.slice(optionStart, i));
-      optionStart = i + 1;
-    }
-  }
-  if (end === -1 || options.length === 0) {
-    return [pattern];
-  }
-  const prefix = pattern.slice(0, start);
-  const suffix = pattern.slice(end + 1);
-  const expanded = [];
-  for (const opt of options) {
-    for (const sub of expandBraces(`${prefix}${opt}${suffix}`)) {
-      expanded.push(sub);
-    }
-  }
-  return expanded;
-}
-function globToRegExp(pattern) {
-  const normalized = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
-  let regexStr = "^";
-  let i = 0;
-  while (i < normalized.length) {
-    const ch = normalized[i];
-    if (ch === "*" && normalized[i + 1] === "*") {
-      if (normalized[i + 2] === "/") {
-        regexStr += "(?:.*/)?";
-        i += 3;
-      } else {
-        regexStr += ".*";
-        i += 2;
-      }
-    } else if (ch === "*") {
-      regexStr += "[^/]*";
-      i += 1;
-    } else if (ch === "?") {
-      regexStr += "[^/]";
-      i += 1;
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      regexStr += `\\${ch}`;
-      i += 1;
-    } else {
-      regexStr += ch;
-      i += 1;
-    }
-  }
-  regexStr += "$";
-  return new RegExp(regexStr);
-}
 var IGNORED_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git", "dist"]);
 function staticGlobPrefix(pattern) {
   const normalized = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -5945,12 +5988,16 @@ Options:
   --slow-ms <ms>               Slow test threshold in ms (default: 2000)
   --max-fixture-kb <kb>        Fixture/snapshot size warning limit in KB (default: 100)
   --max-bloat-findings <n>     Exit code 1 if high-severity findings exceed <n> (default: -1, disabled)
+  --test-file-patterns <globs> Extend test-file matching with comma/newline-separated globs
+  --ignore-paths <globs>       Comma/newline-separated paths to exclude from static scans
+  --disabled-rules <ids>       Comma-separated rule IDs to disable
   --no-workflow-scan           Disable GitHub Actions workflow YAML cost guard
   --json                       Print JSON report instead of Markdown
   --help                       Show this help message
 `);
 }
-function collectUntrackedDiffFiles(cwd) {
+function collectUntrackedDiffFiles(cwd, testFilePatterns = []) {
+  const customPatterns = compilePathGlobs(testFilePatterns);
   let rawList = "";
   try {
     rawList = (0, import_node_child_process.execFileSync)("git", ["ls-files", "--others", "--exclude-standard"], {
@@ -5975,7 +6022,7 @@ function collectUntrackedDiffFiles(cwd) {
     }
     const isWorkflow = isWorkflowFile(relPath);
     const isFixture = !isWorkflow && isFixtureOrSnapshotFile(relPath);
-    const isTest = !isWorkflow && !isFixture && isTestFile(relPath);
+    const isTest = !isWorkflow && !isFixture && isTestFile(relPath, customPatterns);
     const isSource = !isWorkflow && !isFixture && !isTest && isSourceCodeFile(relPath);
     let patch;
     let additions = 0;
@@ -6014,10 +6061,14 @@ ${msg}` : msg;
   }
   const baseRef = getArgValue(argv, "--base") ?? "HEAD";
   const reportsArg = getArgValue(argv, "--reports") ?? "";
+  const testFilePatterns = splitReportPaths(getArgValue(argv, "--test-file-patterns") ?? "");
   const slowMs = Number(getArgValue(argv, "--slow-ms") ?? "2000");
   const maxFixtureKb = Number(getArgValue(argv, "--max-fixture-kb") ?? "100");
   const maxBloatFindings = Number(getArgValue(argv, "--max-bloat-findings") ?? "-1");
   const enableWorkflowScan = !hasFlag(argv, "--no-workflow-scan");
+  const ignorePaths = splitReportPaths(getArgValue(argv, "--ignore-paths") ?? "");
+  const disabledRules = splitReportPaths(getArgValue(argv, "--disabled-rules") ?? "");
+  const warnings = [];
   const asJson = hasFlag(argv, "--json");
   let rawDiff = "";
   let diffNote = `Local CLI mode: scanned git diff against \`${baseRef}\` plus untracked files.`;
@@ -6033,7 +6084,7 @@ ${msg}` : msg;
   }
   const trackedFiles = parseRawUnifiedDiff(rawDiff);
   const trackedSet = new Set(trackedFiles.map((f) => f.filename));
-  const untrackedFiles = collectUntrackedDiffFiles(cwd).filter(
+  const untrackedFiles = collectUntrackedDiffFiles(cwd, testFilePatterns).filter(
     (f) => !trackedSet.has(f.filename)
   );
   const diffFiles = [...trackedFiles, ...untrackedFiles];
@@ -6042,7 +6093,11 @@ ${msg}` : msg;
     maxTestToSrcRatio: 5,
     minTestLinesForRatio: 150,
     cwd,
-    enableWorkflowScan
+    enableWorkflowScan,
+    testFilePatterns,
+    ignorePaths,
+    disabledRules,
+    warn: (message) => warnings.push(message)
   });
   const reportPatterns = splitReportPaths(reportsArg);
   const tests = reportPatterns.length > 0 ? parseTestReports({
@@ -6051,7 +6106,7 @@ ${msg}` : msg;
     topSlowTests: 10,
     cwd
   }) : null;
-  const notes = [diffNote];
+  const notes = [diffNote, ...warnings];
   if (reportPatterns.length > 0 && !tests) {
     notes.push(
       `Configured \`--reports\` (${reportPatterns.join(", ")}) matched 0 readable test report files.`

@@ -489,6 +489,7 @@ export async function analyzeCiRunAndBaseline(options: {
       repo: options.repo,
       workflow_id: workflowId,
       branch: baseBranch,
+      event: 'push',
       status: 'completed',
       per_page: fetchLimit,
     });

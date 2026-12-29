@@ -390,6 +390,9 @@ describe('ciMetrics', () => {
     });
 
     expect(listWorkflowRuns).toHaveBeenCalledTimes(1);
+    expect(listWorkflowRuns).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: 'main', event: 'push', status: 'completed' })
+    );
     expect(result.monthlyProjection).toBeNull();
   });
 

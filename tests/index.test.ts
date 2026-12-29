@@ -20,8 +20,11 @@ describe('index helpers', () => {
   });
 
   it('readConfigFromInputs preserves brace globs and monthly projection settings', () => {
+    process.env['INPUT_IGNORE-PATHS'] = 'e2e/**,tests/{old,new}/**\n**/*.generated.test.ts';
+    process.env['INPUT_DISABLED-RULES'] = 'hardcoded-sleep,duplicate-test-block';
     process.env['INPUT_TEST-REPORT-PATHS'] = 'reports/*.{xml,json},junit.xml';
     process.env['INPUT_BASELINE-RUNS'] = '3';
+    process.env['INPUT_TEST-FILE-PATTERNS'] = 'qa/**/*.{ts,js},it/**/*.js\nfeature_tests/**';
     process.env['INPUT_ENABLE-BLOAT-SCAN'] = 'true';
     process.env['INPUT_ENABLE-WORKFLOW-SCAN'] = 'false';
     process.env['INPUT_ENABLE-MONTHLY-PROJECTION'] = 'true';
@@ -29,8 +32,11 @@ describe('index helpers', () => {
     process.env['INPUT_PROJECTION-WINDOW-DAYS'] = '3'; // clamped up to 7
 
     const config = readConfigFromInputs();
+    expect(config.ignorePaths).toEqual(['e2e/**', 'tests/{old,new}/**', '**/*.generated.test.ts']);
+    expect(config.disabledRules).toEqual(['hardcoded-sleep', 'duplicate-test-block']);
     expect(config.testReportPaths).toEqual(['reports/*.{xml,json}', 'junit.xml']);
     expect(config.baselineRuns).toBe(3);
+    expect(config.testFilePatterns).toEqual(['qa/**/*.{ts,js}', 'it/**/*.js', 'feature_tests/**']);
     expect(config.enableBloatScan).toBe(true);
     expect(config.enableWorkflowScan).toBe(false);
     expect(config.enableMonthlyProjection).toBe(true);
@@ -116,12 +122,13 @@ describe('index helpers', () => {
     expect(files[0].sizeBytes).toBe(150 * 1024);
   });
 
-  it('upsertPrComment updates existing sticky comment when marker is present', async () => {
+  it('upsertPrComment updates existing bot sticky comment and ignores human comments quoting the marker', async () => {
     const updateComment = vi.fn().mockResolvedValue({});
     const createComment = vi.fn().mockResolvedValue({ data: { id: 99 } });
     const paginate = vi.fn().mockResolvedValue([
-      { id: 10, body: 'unrelated comment' },
-      { id: 20, body: `${STICKY_COMMENT_MARKER}\nold body` },
+      { id: 10, user: { type: 'User', login: 'alice' }, body: 'unrelated comment' },
+      { id: 15, user: { type: 'User', login: 'bob' }, body: `quoting ${STICKY_COMMENT_MARKER}` },
+      { id: 20, user: { type: 'Bot', login: 'github-actions[bot]' }, body: `${STICKY_COMMENT_MARKER}\nold body` },
     ]);
 
     const fakeOctokit = {
@@ -139,6 +146,20 @@ describe('index helpers', () => {
       body: `${STICKY_COMMENT_MARKER}\nnew body`,
     });
     expect(createComment).not.toHaveBeenCalled();
+
+    // If only a human comment contains the marker, create a new comment instead of editing theirs
+    const paginateHumanOnly = vi.fn().mockResolvedValue([
+      { id: 30, user: { type: 'User', login: 'bob' }, body: `quoting ${STICKY_COMMENT_MARKER}` },
+    ]);
+    const fakeOctokit2 = {
+      paginate: paginateHumanOnly,
+      rest: {
+        issues: { listComments: vi.fn(), updateComment: vi.fn(), createComment },
+      },
+    } as unknown as Parameters<typeof upsertPrComment>[0];
+
+    await upsertPrComment(fakeOctokit2, 'acme', 'repo', 7, `${STICKY_COMMENT_MARKER}\nfresh body`);
+    expect(createComment).toHaveBeenCalledTimes(1);
   });
 
   it('emitBloatAnnotations emits inline warnings for file findings and notices for PR-wide findings', () => {

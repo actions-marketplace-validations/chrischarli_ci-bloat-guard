@@ -8,6 +8,64 @@ import {
 import { PullRequestDiffFile } from '../src/types';
 
 describe('bloatScanner', () => {
+  it('extends test-file globs, preserving built-ins and fixture precedence', () => {
+    const entries: PullRequestDiffFile[] = ['qa/check.ts', 'qa/deep/check.ts', 'tests/core.test.ts', 'src/check.ts', 'qa/fixtures/data.json'].map(
+      (filename) => ({ filename, status: 'added', additions: 1, deletions: 0,
+        patch: '@@ -0,0 +1 @@\n+await page.waitForTimeout(2000);', sizeBytes: 1 })
+    );
+    const base = { maxFixtureKb: 100, maxTestToSrcRatio: 5, minTestLinesForRatio: 150 };
+    const before = scanPullRequestDiff(entries, base);
+    expect(before.testFilesChanged).toBe(1);
+    const after = scanPullRequestDiff(entries, { ...base, testFilePatterns: ['qa/**'] });
+    expect(after.testFilesChanged).toBe(3);
+    expect(after.addedTestLines).toBe(3);
+    expect(after.addedSourceLines).toBe(1);
+    expect(after.findings.filter((f) => f.ruleId === 'hardcoded-sleep').map((f) => f.file))
+      .toEqual(['qa/check.ts', 'qa/deep/check.ts', 'tests/core.test.ts']);
+  });
+
+  it('combines custom test patterns with ignored paths', () => {
+    const files: PullRequestDiffFile[] = ['qa/keep.ts', 'qa/skip.ts'].map(filename => ({
+      filename, status: 'added', additions: 1, deletions: 0,
+      patch: '@@ -0,0 +1 @@\n+await page.waitForTimeout(2000);',
+    }));
+    const result = scanPullRequestDiff(files, {
+      maxFixtureKb: 100, maxTestToSrcRatio: 5, minTestLinesForRatio: 150,
+      testFilePatterns: ['qa/**'], ignorePaths: ['qa/skip.ts'],
+    });
+    expect(result.testFilesChanged).toBe(1);
+    expect(result.addedTestLines).toBe(1);
+    expect(result.findings.map(f => f.file)).toEqual(['qa/keep.ts']);
+  });
+
+  it('excludes ignored paths from findings and counts while selectively disabling rules', () => {
+    const testFile = (filename: string, content: string): PullRequestDiffFile => ({
+      filename, status: 'added', additions: 1, deletions: 0,
+      patch: '@@ -0,0 +1,1 @@\n+' + content,
+    });
+    const warnings: string[] = [];
+    const result = scanPullRequestDiff([
+      testFile('e2e/legacy.test.ts', 'await page.waitForTimeout(2000);'),
+      testFile('tests/keep.test.ts', 'await page.waitForTimeout(2000); await fetch("https://api.stripe.com/v1/charges");'),
+      testFile('tests/foo.generated.test.ts', 'await fetch("https://api.stripe.com/v1/charges");'),
+      testFile('src/ignored.ts', 'const x = 1;'),
+      testFile('src/kept.ts', 'const x = 1;'),
+      { filename: 'tests/fixtures/big.snap', status: 'added', additions: 0, deletions: 0, sizeBytes: 204800 },
+    ], {
+      maxFixtureKb: 100, maxTestToSrcRatio: 0.5, minTestLinesForRatio: 1,
+      ignorePaths: ['e2e/**', '**/*.generated.test.ts', 'src/ignored.ts'],
+      disabledRules: ['hardcoded-sleep', 'test-to-source-ratio', 'unknown-rule'],
+      warn: (message) => warnings.push(message),
+    });
+    expect(result.filesScanned).toBe(3);
+    expect(result.testFilesChanged).toBe(1);
+    expect(result.addedTestLines).toBe(1);
+    expect(result.addedSourceLines).toBe(1);
+    expect(result.testToSourceRatio).toBe(1);
+    expect(result.findings.map((finding) => finding.ruleId)).toEqual(['unmocked-network', 'oversized-fixture']);
+    expect(warnings).toEqual(['Unknown disabled rule ID: unknown-rule']);
+  });
+
   it('extracts accurate line numbers and preserves added lines starting with ++', () => {
     const patch = `--- a/tests/counter.test.ts
 +++ b/tests/counter.test.ts
@@ -178,6 +236,35 @@ describe('bloatScanner', () => {
     expect(result.findings[1].line).toBe(2);
   });
 
+  it('ignores zero-delay yield calls like asyncio.sleep(0) while still flagging non-zero sleeps', () => {
+    const files: PullRequestDiffFile[] = [
+      {
+        filename: 'tests/test_async_worker.py',
+        status: 'modified',
+        additions: 6,
+        deletions: 0,
+        patch: `@@ -1,0 +1,6 @@
++await asyncio.sleep(0)
++await asyncio.sleep(0.0)
++time.sleep(0)
++await asyncio.sleep(0.5)
++time.sleep(1)
++Thread.sleep(0L)`,
+      },
+    ];
+
+    const result = scanPullRequestDiff(files, {
+      maxFixtureKb: 100,
+      maxTestToSrcRatio: 5,
+      minTestLinesForRatio: 150,
+    });
+
+    expect(result.findings.map((f) => [f.ruleId, f.line])).toEqual([
+      ['hardcoded-sleep', 4],
+      ['hardcoded-sleep', 5],
+    ]);
+  });
+
   it('excludes fixture/snapshot lines from addedTestLines while flagging oversized fixtures and duplicate test blocks', () => {
     const files: PullRequestDiffFile[] = [
       {
@@ -283,6 +370,36 @@ describe('JavaScript regex literals', () => {
       ['hardcoded-sleep', 1],
       ['hardcoded-sleep', 2],
     ]);
+  });
+
+  it.each(['tsx', 'jsx'])('detects sleeps after JSX prose in %s without treating strings or prose as code', (ext) => {
+    const content = [
+      "render(<p>Don't panic</p>); await page.waitForTimeout(1000);",
+      "render(<span title='hello'>user's time.sleep(5)</span>);",
+      "expect(x).toBe('time.sleep(5)');",
+      "render(<p>{page.waitForTimeout(1000)}</p>);",
+    ];
+    const result = scanPullRequestDiff(
+      [{
+        filename: `tests/widget.test.${ext}`, status: 'modified', additions: content.length,
+        deletions: 0, patch: '@@ -0,0 +1,4 @@\n' + content.map((line) => '+' + line).join('\n'),
+      }],
+      { maxFixtureKb: 100, maxTestToSrcRatio: 5, minTestLinesForRatio: 150 }
+    );
+    expect(result.findings.map((f) => [f.ruleId, f.line])).toEqual([
+      ['hardcoded-sleep', 1],
+      ['hardcoded-sleep', 4],
+    ]);
+  });
+
+  it('keeps normal non-JSX string masking unchanged', () => {
+    const code = "const example = '<p>time.sleep(5)</p>'; await page.waitForTimeout(1000);";
+    for (const file of ['test.ts', 'test.js', 'test.py']) {
+      const [masked] = maskStringsAndComments([{ lineNumber: 1, content: code }], file);
+      expect(masked).not.toContain('time.sleep');
+      expect(masked).toContain('page.waitForTimeout(1000)');
+      expect(masked).toHaveLength(code.length);
+    }
   });
 
   it('keeps division operators and masks strings on the same line', () => {

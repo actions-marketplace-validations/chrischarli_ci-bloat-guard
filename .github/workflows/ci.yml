@@ -50,8 +50,12 @@ jobs:
       - name: Build Action bundle
         run: npm run build
 
-      - name: Verify dist/ is up to date
-        run: git diff --exit-code dist/
+      - name: Upload built dist/ artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-bundle
+          path: dist/
+          retention-days: 1
 
   dogfood-guard:
     name: Dogfood CI Bloat Guard
@@ -70,6 +74,13 @@ jobs:
           name: junit-report
           path: reports
 
+      - name: Download built dist/ bundle
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: dist-bundle
+          path: dist
+
       - name: Run CI Bloat Guard on PR
         uses: ./
         with:
@@ -78,3 +89,35 @@ jobs:
           max-bloat-findings: '0'
           fail-on-budget-exceeded: 'true'
           enable-monthly-projection: 'true'
+
+  sync-dist:
+    name: Auto-rebuild dist/ on main
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Download built dist/ bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-bundle
+          path: dist
+
+      - name: Commit updated dist/ if changed
+        run: |
+          if git diff --quiet dist/; then
+            echo "dist/ is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/
+          git commit -m "chore(dist): rebuild action and CLI bundles [skip ci]"
+          git push origin HEAD:main

@@ -22,7 +22,7 @@ npm test            # Run Vitest unit & integration test suite
 npm run build       # Bundle dist/index.js and dist/cli.js via esbuild
 ```
 
-> **Important:** GitHub Actions executes the compiled bundle in `dist/index.js`. Whenever you modify files under `src/`, run `npm run build` and commit the updated `dist/` artifacts. CI automatically verifies that `dist/` is in sync with `src/`.
+> **Note on `dist/`:** You do **not** need to commit `dist/` changes in pull requests. CI automatically builds and tests your PR bundle, and rebuilds/commits `dist/` on `main` after merge.
 
 ## Great Ways to Contribute
 
@@ -34,5 +34,4 @@ npm run build       # Bundle dist/index.js and dist/cli.js via esbuild
 
 - [ ] Added or updated unit tests covering new behavior and edge cases.
 - [ ] Ran `npm run typecheck`, `npm test`, and `npm run build`.
-- [ ] Verified `dist/` is rebuilt and clean.
 - [ ] Updated `README.md` if inputs, outputs, or rules changed.

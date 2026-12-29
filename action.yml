@@ -42,10 +42,22 @@ inputs:
     description: 'Scan PR diff for AI-generated test bloat and anti-patterns (sleeps, unmocked HTTP, giant fixtures, duplicate/assertionless tests).'
     required: false
     default: 'true'
+  test-file-patterns:
+    description: 'Comma or newline-separated repository-relative globs that extend built-in test-file detection.'
+    required: false
+    default: ''
   enable-workflow-scan:
     description: 'Scan PR changes to .github/workflows/*.{yml,yaml} for cost spikes (expensive runners, matrix explosions, removed concurrency or cache).'
     required: false
     default: 'true'
+  ignore-paths:
+    description: 'Comma or newline-separated path globs to exclude from static scans and line-ratio counts.'
+    required: false
+    default: ''
+  disabled-rules:
+    description: 'Comma-separated rule IDs to disable while leaving other rules active.'
+    required: false
+    default: ''
   max-fixture-kb:
     description: 'Flag added test fixture or snapshot files larger than this size in KB.'
     required: false

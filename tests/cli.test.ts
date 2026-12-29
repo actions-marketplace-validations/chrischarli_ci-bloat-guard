@@ -6,6 +6,23 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli';
 
 describe('local CLI', () => {
+  it('scans custom untracked test paths supplied on the CLI', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-bloat-guard-pattern-'));
+    try {
+      execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+      mkdirSync(join(dir, 'qa'), { recursive: true });
+      writeFileSync(join(dir, 'qa', 'check.ts'), 'await page.waitForTimeout(2000);\n');
+      const before = runCli(['--json'], dir);
+      expect(before.report?.bloat?.testFilesChanged).toBe(0);
+      const after = runCli(['--test-file-patterns', 'qa/**/*.ts', '--json'], dir);
+      expect(after.report?.bloat?.testFilesChanged).toBe(1);
+      expect(after.report?.bloat?.findings.map((f) => f.ruleId)).toContain('hardcoded-sleep');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+
   it('scans untracked test files, oversized fixtures, and brace-glob test reports', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ci-bloat-guard-cli-'));
     try {
@@ -60,6 +77,23 @@ describe('local CLI', () => {
       const rules = new Set(res.report?.bloat?.findings.map((f) => f.ruleId));
       expect(rules.has('hardcoded-sleep')).toBe(true);
       expect(rules.has('oversized-fixture')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports ignore paths and disabled rules for untracked files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-bloat-guard-ignore-'));
+    try {
+      execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+      mkdirSync(join(dir, 'tests', 'legacy'), { recursive: true });
+      writeFileSync(join(dir, 'tests', 'legacy', 'a.test.ts'), 'await fetch("https://api.stripe.com/v1/charges");\n');
+      writeFileSync(join(dir, 'tests', 'b.test.ts'), 'await page.waitForTimeout(1000); await fetch("https://api.stripe.com/v1/charges");\n');
+      const res = runCli(['--ignore-paths', 'tests/legacy/**', '--disabled-rules', 'hardcoded-sleep,typo', '--json'], dir);
+      expect(res.report?.bloat?.addedTestLines).toBe(1);
+      expect(res.report?.bloat?.findings.map((finding) => finding.ruleId)).toEqual(['unmocked-network']);
+      expect(res.report?.ci.notes).toContain('Unknown disabled rule ID: typo');
+      expect(() => JSON.parse(res.output)).not.toThrow();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

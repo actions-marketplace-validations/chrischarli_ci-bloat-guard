@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  compilePathGlobs,
   isFixtureOrSnapshotFile,
   isSourceCodeFile,
   isTestFile,
@@ -40,13 +41,17 @@ Options:
   --slow-ms <ms>               Slow test threshold in ms (default: 2000)
   --max-fixture-kb <kb>        Fixture/snapshot size warning limit in KB (default: 100)
   --max-bloat-findings <n>     Exit code 1 if high-severity findings exceed <n> (default: -1, disabled)
+  --test-file-patterns <globs> Extend test-file matching with comma/newline-separated globs
+  --ignore-paths <globs>       Comma/newline-separated paths to exclude from static scans
+  --disabled-rules <ids>       Comma-separated rule IDs to disable
   --no-workflow-scan           Disable GitHub Actions workflow YAML cost guard
   --json                       Print JSON report instead of Markdown
   --help                       Show this help message
 `);
 }
 
-export function collectUntrackedDiffFiles(cwd: string): PullRequestDiffFile[] {
+export function collectUntrackedDiffFiles(cwd: string, testFilePatterns: string[] = []): PullRequestDiffFile[] {
+  const customPatterns = compilePathGlobs(testFilePatterns);
   let rawList = '';
   try {
     rawList = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
@@ -77,7 +82,7 @@ export function collectUntrackedDiffFiles(cwd: string): PullRequestDiffFile[] {
 
     const isWorkflow = isWorkflowFile(relPath);
     const isFixture = !isWorkflow && isFixtureOrSnapshotFile(relPath);
-    const isTest = !isWorkflow && !isFixture && isTestFile(relPath);
+    const isTest = !isWorkflow && !isFixture && isTestFile(relPath, customPatterns);
     const isSource = !isWorkflow && !isFixture && !isTest && isSourceCodeFile(relPath);
 
     let patch: string | undefined;
@@ -134,10 +139,14 @@ export function runCli(
 
   const baseRef = getArgValue(argv, '--base') ?? 'HEAD';
   const reportsArg = getArgValue(argv, '--reports') ?? '';
+  const testFilePatterns = splitReportPaths(getArgValue(argv, '--test-file-patterns') ?? '');
   const slowMs = Number(getArgValue(argv, '--slow-ms') ?? '2000');
   const maxFixtureKb = Number(getArgValue(argv, '--max-fixture-kb') ?? '100');
   const maxBloatFindings = Number(getArgValue(argv, '--max-bloat-findings') ?? '-1');
   const enableWorkflowScan = !hasFlag(argv, '--no-workflow-scan');
+  const ignorePaths = splitReportPaths(getArgValue(argv, '--ignore-paths') ?? '');
+  const disabledRules = splitReportPaths(getArgValue(argv, '--disabled-rules') ?? '');
+  const warnings: string[] = [];
   const asJson = hasFlag(argv, '--json');
 
   let rawDiff = '';
@@ -155,7 +164,7 @@ export function runCli(
 
   const trackedFiles = parseRawUnifiedDiff(rawDiff);
   const trackedSet = new Set(trackedFiles.map((f) => f.filename));
-  const untrackedFiles = collectUntrackedDiffFiles(cwd).filter(
+  const untrackedFiles = collectUntrackedDiffFiles(cwd, testFilePatterns).filter(
     (f) => !trackedSet.has(f.filename)
   );
   const diffFiles = [...trackedFiles, ...untrackedFiles];
@@ -166,6 +175,10 @@ export function runCli(
     minTestLinesForRatio: 150,
     cwd,
     enableWorkflowScan,
+    testFilePatterns,
+    ignorePaths,
+    disabledRules,
+    warn: (message) => warnings.push(message),
   });
 
   const reportPatterns = splitReportPaths(reportsArg);
@@ -180,7 +193,7 @@ export function runCli(
         })
       : null;
 
-  const notes = [diffNote];
+  const notes = [diffNote, ...warnings];
   if (reportPatterns.length > 0 && !tests) {
     notes.push(
       `Configured \`--reports\` (${reportPatterns.join(', ')}) matched 0 readable test report files.`

@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
-import { BloatFinding, BloatScanResult, PullRequestDiffFile } from './types';
+import { BloatFinding, BloatRuleId, BloatScanResult, PullRequestDiffFile } from './types';
+import { expandBraces, globToRegExp } from './pathGlobs';
 import { isWorkflowFile, scanWorkflowFile } from './workflowScanner';
 
 export interface AddedDiffLine {
@@ -16,7 +17,24 @@ export interface BloatScanOptions {
   enableTestScan?: boolean;
   enableWorkflowScan?: boolean;
   runnerRates?: Record<string, number>;
+  testFilePatterns?: string[];
+  ignorePaths?: string[];
+  disabledRules?: string[];
+  warn?: (message: string) => void;
 }
+
+const KNOWN_RULES: Record<BloatRuleId, true> = {
+  'hardcoded-sleep': true,
+  'unmocked-network': true,
+  'oversized-fixture': true,
+  'duplicate-test-block': true,
+  'test-to-source-ratio': true,
+  'assertionless-test': true,
+  'workflow-expensive-runner': true,
+  'workflow-matrix-expansion': true,
+  'workflow-removed-concurrency': true,
+  'workflow-removed-cache': true,
+};
 
 const TEST_FILE_PATTERNS = [
   /(^|\/)(__tests__|tests?|specs?|e2e|integration)(\/|$)/i,
@@ -65,18 +83,20 @@ const HASH_COMMENT_EXTENSIONS = new Set(['.py', '.rb', '.sh', '.bash', '.zsh', '
 const INLINE_IGNORE_REGEX = /ci-bloat-guard-ignore(?!-next-line)\b/i;
 const NEXT_LINE_IGNORE_REGEX = /ci-bloat-guard-ignore-next-line\b/i;
 
-const SLEEP_PATTERNS: Array<{ regex: RegExp; label: string }> = [
-  { regex: /\btime\.sleep\s*\(/, label: 'time.sleep()' },
-  { regex: /\basyncio\.sleep\s*\(/, label: 'asyncio.sleep()' },
-  { regex: /\bThread\.sleep\s*\(/, label: 'Thread.sleep()' },
-  { regex: /\btime\.Sleep\s*\(/, label: 'time.Sleep()' },
-  { regex: /\bpage\.waitForTimeout\s*\(/, label: 'page.waitForTimeout()' },
-  { regex: /\bcy\.wait\s*\(\s*\d+\s*\)/, label: 'cy.wait(<ms>)' },
+const SLEEP_PATTERNS: Array<{ regex: RegExp; label: string; argGroup?: number }> = [
+  { regex: /\btime\.sleep\s*\(([^)]*)\)/, label: 'time.sleep()', argGroup: 1 },
+  { regex: /\basyncio\.sleep\s*\(([^)]*)\)/, label: 'asyncio.sleep()', argGroup: 1 },
+  { regex: /\bThread\.sleep\s*\(([^)]*)\)/, label: 'Thread.sleep()', argGroup: 1 },
+  { regex: /\btime\.Sleep\s*\(([^)]*)\)/, label: 'time.Sleep()', argGroup: 1 },
+  { regex: /\bpage\.waitForTimeout\s*\(([^)]*)\)/, label: 'page.waitForTimeout()', argGroup: 1 },
+  { regex: /\bcy\.wait\s*\(\s*(\d+)\s*\)/, label: 'cy.wait(<ms>)', argGroup: 1 },
   {
     regex: /\bsetTimeout\s*\([\s\S]*,\s*(\d{3,})\s*\)/,
     label: 'setTimeout(..., >=500ms)',
   },
 ];
+
+const ZERO_DELAY_LITERAL_REGEX = /^\s*0+(?:\.0+)?[lLfF]?\s*$/;
 
 const NETWORK_CALL_REGEX =
   /\b(?:fetch|axios\.(?:get|post|put|patch|delete|request)|requests\.(?:get|post|put|patch|delete|request)|httpx\.(?:get|post|put|patch|delete|request)|http\.(?:Get|Post|Head)|urllib\.request\.urlopen)\s*\(\s*[`'"]https?:\/\/([^`'"\s/]+)/g;
@@ -93,9 +113,14 @@ const LOCAL_OR_MOCK_HOSTS = new Set([
 
 const MOCK_CONTEXT_HINT = /\b(mock|stub|nock|msw|intercept|responses\.add|httpretty|wiremock|vi\.fn|jest\.fn|fake)\b/i;
 
-export function isTestFile(filename: string): boolean {
+export function compilePathGlobs(patterns: string[] = []): RegExp[] {
+  return patterns.flatMap(expandBraces).map(globToRegExp);
+}
+
+export function isTestFile(filename: string, customPatterns: RegExp[] = []): boolean {
   const normalized = filename.replace(/\\/g, '/');
-  return TEST_FILE_PATTERNS.some((p) => p.test(normalized));
+  return TEST_FILE_PATTERNS.some((p) => p.test(normalized)) ||
+    customPatterns.some((p) => p.test(normalized));
 }
 
 export function isFixtureOrSnapshotFile(filename: string): boolean {
@@ -188,6 +213,7 @@ export function maskStringsAndComments(
   const ext = extname(filename).toLowerCase();
   const usesRegexLiterals = /^\.[cm]?[jt]sx?$/.test(ext);
   const usesHashComment = HASH_COMMENT_EXTENSIONS.has(ext);
+  const usesJsx = ext === '.jsx' || ext === '.tsx';
 
   let inBlockComment = false;
   let inBacktick = false;
@@ -282,6 +308,17 @@ export function maskStringsAndComments(
       }
 
       // Not currently inside a string or comment
+      // Mask simple inline JSX prose as text, not as JavaScript strings.
+      // Only match a complete paired tag with no expressions in its text or
+      // attributes; leave nested/complex JSX to the existing scanner.
+      if (usesJsx && ch === '<') {
+        const textNode = line.slice(i).match(/^<([A-Za-z][\w:.-]*)(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"{}<>]*"|'[^'{}<>]*'))?)*\s*>([^<>{}]+)<\/\1\s*>/);
+        if (textNode) {
+          i += textNode[0].length;
+          lastToken = i - 1;
+          continue;
+        }
+      }
       if (usesHashComment && ch === '#') {
         break; // Rest of line is comment
       }
@@ -450,9 +487,19 @@ export function scanPullRequestDiff(
   files: PullRequestDiffFile[],
   options: BloatScanOptions
 ): BloatScanResult {
+  const customTestPatterns = compilePathGlobs(options.testFilePatterns);
   const enableTestScan = options.enableTestScan !== false;
   const enableWorkflowScan = options.enableWorkflowScan !== false;
   const findings: BloatFinding[] = [];
+  const ignored = (options.ignorePaths ?? []).flatMap(expandBraces).map(globToRegExp);
+  const disabled = new Set(options.disabledRules ?? []);
+  for (const rule of disabled) {
+    if (!Object.hasOwn(KNOWN_RULES, rule)) {
+      (options.warn ?? console.warn)(`Unknown disabled rule ID: ${rule}`);
+    }
+  }
+  const enabled = (rule: BloatRuleId) => !disabled.has(rule);
+  let filesScanned = 0;
   let testFilesChanged = 0;
   let addedTestLines = 0;
   let addedSourceLines = 0;
@@ -463,12 +510,15 @@ export function scanPullRequestDiff(
   >();
 
   for (const file of files) {
+    const normalizedPath = file.filename.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (ignored.some((pattern) => pattern.test(normalizedPath))) continue;
+    filesScanned += 1;
     // Rule group W: GitHub Actions workflow YAML cost & safety guard
     if (enableWorkflowScan && isWorkflowFile(file.filename)) {
       findings.push(
         ...scanWorkflowFile(file, {
           runnerRates: options.runnerRates,
-        })
+        }).filter((finding) => enabled(finding.ruleId))
       );
       continue;
     }
@@ -478,7 +528,7 @@ export function scanPullRequestDiff(
     }
 
     const isFixture = isFixtureOrSnapshotFile(file.filename);
-    const isTest = !isFixture && isTestFile(file.filename);
+    const isTest = !isFixture && isTestFile(file.filename, customTestPatterns);
 
     if (isTest) {
       testFilesChanged += 1;
@@ -488,7 +538,7 @@ export function scanPullRequestDiff(
     }
 
     // Rule 1: Oversized test fixture / snapshot files
-    if (isFixture && file.status !== 'removed') {
+    if (enabled('oversized-fixture') && isFixture && file.status !== 'removed') {
       let sizeBytes = file.sizeBytes ?? 0;
       if (sizeBytes === 0 && options.cwd) {
         const diskPath = resolve(options.cwd, file.filename);
@@ -547,9 +597,15 @@ export function scanPullRequestDiff(
       }
 
       // Check hardcoded sleeps strictly against code outside string literals and comments
-      for (const pattern of SLEEP_PATTERNS) {
+      for (const pattern of enabled('hardcoded-sleep') ? SLEEP_PATTERNS : []) {
         const match = codeOnly.match(pattern.regex);
         if (!match) {
+          continue;
+        }
+        if (
+          pattern.argGroup !== undefined &&
+          ZERO_DELAY_LITERAL_REGEX.test(match[pattern.argGroup] ?? '')
+        ) {
           continue;
         }
         if (pattern.label.startsWith('setTimeout')) {
@@ -572,7 +628,7 @@ export function scanPullRequestDiff(
       }
 
       // Check unmocked external HTTP calls only when the call identifier itself is real code (outside strings/comments)
-      if (!MOCK_CONTEXT_HINT.test(codeOnly)) {
+      if (enabled('unmocked-network') && !MOCK_CONTEXT_HINT.test(codeOnly)) {
         for (const netMatch of entry.content.matchAll(NETWORK_CALL_REGEX)) {
           const matchIndex = netMatch.index ?? -1;
           if (matchIndex < 0 || codeOnly[matchIndex] === ' ') {
@@ -600,13 +656,13 @@ export function scanPullRequestDiff(
     const blocks = extractAddedTestBlocks(addedLines, codeOnlyLines);
     for (const block of blocks) {
       const signature = normalizeTestBody(block.bodyLines);
-      if (signature.length >= 40) {
+      if (enabled('duplicate-test-block') && signature.length >= 40) {
         const list = duplicateBodyMap.get(signature) ?? [];
         list.push({ file: file.filename, name: block.name, line: block.startLine });
         duplicateBodyMap.set(signature, list);
       }
 
-      if (!block.ignored && !SMOKE_TEST_NAME_HINT.test(block.name)) {
+      if (enabled('assertionless-test') && !block.ignored && !SMOKE_TEST_NAME_HINT.test(block.name)) {
         const nonEmptyCodeLines = block.codeLines
           .map((l) => l.trim())
           .filter((l) => l.length > 0 && !/^[}\]);,]+$/.test(l));
@@ -658,6 +714,7 @@ export function scanPullRequestDiff(
   if (addedSourceLines > 0 && addedTestLines > 0) {
     testToSourceRatio = Math.round((addedTestLines / addedSourceLines) * 10) / 10;
     if (
+      enabled('test-to-source-ratio') &&
       addedTestLines >= options.minTestLinesForRatio &&
       testToSourceRatio > options.maxTestToSrcRatio
     ) {
@@ -673,7 +730,7 @@ export function scanPullRequestDiff(
   }
 
   return {
-    filesScanned: files.length,
+    filesScanned,
     testFilesChanged,
     addedTestLines,
     addedSourceLines,
